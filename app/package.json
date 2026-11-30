@@ -1,0 +1,27 @@
+{
+  "name": "autioengineer",
+  "productName": "AutioEngineer",
+  "version": "0.1.0",
+  "description": "AI recording engineer overlay for your DAW. Prototype: FL Studio.",
+  "type": "module",
+  "main": "main.mjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.mjs\"",
+    "smoke": "electron . --smoke-test",
+    "dist:win": "electron-builder --win portable",
+    "dist:mac": "electron-builder --mac zip"
+  },
+  "devDependencies": {
+    "electron": "38.8.4",
+    "electron-builder": "26.8.1"
+  },
+  "build": {
+    "appId": "com.autioengineer.app",
+    "files": ["main.mjs", "preload.cjs", "renderer/**", "src/**", "package.json"],
+    "extraResources": [{ "from": "../fl-script", "to": "fl-script", "filter": ["AutioEngineer/**"] }],
+    "win": { "target": "portable", "artifactName": "AutioEngineer-${version}-win-portable.exe" },
+    "mac": { "target": "zip", "category": "public.app-category.music", "identity": null }
+  }
+}

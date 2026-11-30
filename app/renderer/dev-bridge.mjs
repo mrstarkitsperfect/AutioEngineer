@@ -1,0 +1,77 @@
+// Stand-in for the Electron preload bridge, so the overlay can be opened in a
+// plain browser for design work and automated screenshots. Not used in the app.
+const KEY = 'ae-dev-settings';
+const listeners = {};
+const on = (name) => (cb) => {
+  (listeners[name] ||= []).push(cb);
+  return () => {};
+};
+const fire = (name, data) => (listeners[name] || []).forEach((cb) => cb(data));
+
+export function installDevBridge() {
+  let settings = {};
+  try {
+    settings = JSON.parse(localStorage.getItem(KEY) || '{}');
+  } catch {
+    settings = {};
+  }
+  const defaults = {
+    setupDone: false, dawIds: [], activeDaw: null, simulator: true,
+    midiPorts: { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' },
+    options: { beatsPerBar: 4, preRollBars: 1, punchMethod: 'dropin', autoContinueSec: 0, defaultLineBars: 2 },
+    booth: { secondsPerLine: 4, fontScale: 1 }, disabledPlugins: [], windowPos: {}, session: {}, lyricsText: '',
+  };
+  settings = { ...defaults, ...settings };
+  const save = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(settings));
+    } catch {
+      /* private mode */
+    }
+  };
+  const fakeScan = {
+    scannedAt: new Date().toISOString(),
+    flDatabaseFound: true,
+    libraries: [{ name: 'Native Instruments', path: 'Documents/Native Instruments' }],
+    plugins: [
+      { id: 'vst3:fabfilterproq3', name: 'FabFilter Pro-Q 3', format: 'vst3', category: 'EQ', status: 'works-basic', reason: 'FL Studio has this in its plugin list. Loads in your DAW. Full parameter control comes with the Bridge plugin (next build).' },
+      { id: 'vst3:cla76', name: 'CLA-76', format: 'vst3', category: 'Compressor (1176 style)', status: 'works-basic', reason: 'Loads in your DAW. Full parameter control comes with the Bridge plugin (next build).' },
+      { id: 'fl:fruitylimiter', name: 'Fruity Limiter', format: 'fl', category: 'Limiter', status: 'works-basic', stock: true, reason: 'FL Studio stock plugin. AutioEngineer can pick presets; full control comes with the Bridge plugin.' },
+      { id: 'vst2:oldverb', name: 'OldVerb', format: 'vst2', category: 'Reverb', status: 'works-basic', reason: '32-bit plugin. FL runs it through its bridge, which can be less stable. A 64-bit version is better.' },
+      { id: 'aax:protoolsonly', name: 'Pro Tools Only EQ', format: 'aax', category: 'EQ', status: 'not-supported', reason: 'AAX plugins only load in Pro Tools. FL Studio cannot use this format.' },
+    ],
+  };
+  fakeScan.counts = { 'works-full': 0, 'works-basic': 4, 'not-supported': 1, crashed: 0 };
+  window.ae = {
+    dev: true,
+    getSettings: async () => structuredClone(settings),
+    setSettings: async (patch) => {
+      settings = { ...settings, ...patch };
+      save();
+      return structuredClone(settings);
+    },
+    detectDaws: async () => [{ id: 'fl', paths: ['C:/Program Files/Image-Line/FL Studio 2026'], versions: ['2026'] }],
+    appInfo: async () => ({ platform: 'win32', version: '0.1.0', hotkeys: { keys: { 'CommandOrControl+Alt+A': 'toggle', 'CommandOrControl+Alt+G': 'go', 'CommandOrControl+Alt+R': 'redo', 'CommandOrControl+Alt+S': 'stop' }, failed: [] } }),
+    scanPlugins: async () => {
+      for (let i = 1; i <= 4; i++) {
+        fire('plugins:progress', { step: i, steps: 4, label: 'Scanning…' });
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      return structuredClone(fakeScan);
+    },
+    lastScan: async () => null,
+    installFlScript: async () => ({ ok: true, path: 'Documents/Image-Line/FL Studio/Settings/Hardware/AutioEngineer' }),
+    openFlScriptFolder: async () => {},
+    setMode: (mode) => {
+      document.documentElement.dataset.devMode = mode;
+      fire('win:mode', mode);
+    },
+    moveBy: () => {}, moved: () => {},
+    openBooth: () => window.open('booth.html', 'booth'),
+    closeBooth: () => {}, boothState: (s) => { window.__boothState = s; }, boothReady: () => {}, boothAction: () => {},
+    quit: () => {},
+    onMode: on('win:mode'), onHotkey: on('hotkey'), onScanProgress: on('plugins:progress'),
+    onBoothState: on('booth:state'), onBoothReady: on('booth:ready'), onBoothClosed: on('booth:closed'),
+  };
+  window.__fireDev = fire;
+}
