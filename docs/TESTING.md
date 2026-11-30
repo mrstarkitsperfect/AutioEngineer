@@ -36,8 +36,8 @@ npm start
 The connection card on the Session tab counts the messages going each way and says what to fix. To check FL's side:
 
 1. In FL, open **Options > File** and look at **User data folder**. The script must be in `<that folder>\FL Studio\Settings\Hardware\AutioEngineer`. If the app didn't put it there, click **Pick FL's folder** and choose that folder. Then restart FL, because FL only finds new scripts when it starts.
-2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. The Output `AutioEngineer to FL` should have **no** port number, so FL doesn't send messages back to itself.
-3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.1.1 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
+2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. FL may put the Output `AutioEngineer to FL` on the same port too; that's fine since script 0.1.2, which ignores its own messages coming back.
+3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.1.2 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
 
 ## 3. First run and overlay
 

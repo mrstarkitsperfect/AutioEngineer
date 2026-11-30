@@ -25,7 +25,7 @@ import general
 import ui
 import arrangement
 
-SCRIPT_VERSION = "0.1.1"
+SCRIPT_VERSION = "0.1.2"
 HEADER = bytes([0xF0, 0x7D, 0x41, 0x45])  # 7D = non-commercial ID, "AE"
 FOOTER = bytes([0xF7])
 
@@ -34,6 +34,11 @@ BARS = 3      # midi.SONGLENGTH_BARS
 
 POS_EVERY_IDLES = 5        # send position about every 100 ms while playing
 HEARTBEAT_EVERY_IDLES = 50  # send full state about once a second anyway
+
+# Messages this script sends. FL often puts the "AutioEngineer to FL" output on the
+# same port as the input, so our own messages can come straight back to us. Answering
+# them would loop forever and freeze FL, so they are ignored.
+OWN_TYPES = ("state", "done", "bye", "error")
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +99,7 @@ def safe(fn, default=None):
 class Bridge:
     def __init__(self):
         self.heard = 0  # messages received from the app (shown in its diagnostics)
+        self.echoes = 0  # our own messages that looped back
         self.idles = 0
         self.last_state = ""
         self.last_pos = None
@@ -160,8 +166,22 @@ class Bridge:
 
     # -- commands from the app ---------------------------------------------
 
+    def is_echo(self, msg_type, f):
+        if msg_type in OWN_TYPES:
+            return True
+        if msg_type == "hello":
+            return "script" in f  # our hello carries the script version; the app's is empty
+        if msg_type == "pos":
+            return "ticks" not in f  # the app's pos is an order with ticks; ours reports pos/bar
+        return False
+
     def handle(self, text):
         msg_type, f = decode(text)
+        if self.is_echo(msg_type, f):
+            self.echoes += 1
+            if self.echoes == 1:
+                log("Our own messages are coming back (the Output 'AutioEngineer to FL' shares our port). Ignoring them.")
+            return
         self.heard += 1
         if msg_type == "hello":
             if self.heard == 1:
