@@ -45,6 +45,27 @@ const ICONS = {
 };
 const icon = (name) => h('span', { html: ICONS[name] });
 
+// A dropdown drawn inside the page. Native <select> popups open as separate OS windows,
+// and the overlay re-lifts itself above everything when it loses focus, which hid them.
+function choice(id, value, options, onChange, { disabled = false, style = '', cls = '', placeholder = 'Pick…' } = {}) {
+  const current = options.find((o) => o.value === value);
+  const open = ui.openChoice === id && !disabled;
+  return h('div', { class: `choice ${cls}`, style, 'data-choice': id },
+    h('button', { type: 'button', class: 'choice-btn', disabled, onClick: () => { ui.openChoice = open ? null : id; render(true); } },
+      h('span', { class: 'choice-label' }, current ? current.label : placeholder), h('span', { class: 'choice-caret' }, '▾')),
+    open ? h('div', { class: 'choice-list' }, options.map((o) => h('button', {
+      type: 'button',
+      class: `choice-item ${o.value === value ? 'on' : ''}`,
+      onClick: () => { ui.openChoice = null; onChange(o.value); render(true); },
+    }, o.label))) : null);
+}
+document.addEventListener('mousedown', (e) => {
+  if (ui.openChoice && !e.target.closest?.(`[data-choice="${ui.openChoice}"]`)) {
+    ui.openChoice = null;
+    render(true);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // app state
 // ---------------------------------------------------------------------------
@@ -72,8 +93,10 @@ const ui = {
   bridgeInfo: null, // installed? bundled?
   bridgeSel: null,
   bridgeMsg: '',
+  installBridgeMsg: '',
   bridgeBusy: false,
   addPick: '',
+  openChoice: null, // id of the dropdown that is open
 };
 let settings;
 let appInfo;
@@ -406,7 +429,7 @@ function mixTab() {
         h('li', {}, 'In FL: Options > Manage plugins > Find plugins. "AutioEngineer Bridge" shows up under Effects.'),
         h('li', {}, 'Put "AutioEngineer Bridge" in a slot on your vocal insert in the mixer.'),
         h('li', {}, 'It connects by itself. Name the insert "Vocal" or "Lead Vox" so AutioEngineer picks it.')),
-      ui.bridgeMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn);user-select:text' }, ui.bridgeMsg) : null,
+      ui.installBridgeMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn);user-select:text' }, ui.installBridgeMsg) : null,
       info?.error ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn)' }, info.error) : null));
     return out;
   }
@@ -418,8 +441,7 @@ function mixTab() {
       h('h3', { style: 'margin:0' }, 'Vocal chain'),
       h('div', { class: 'spacer' }),
       ui.bridges.length > 1
-        ? h('select', { class: 'small', onChange: (e) => { ui.bridgeSel = e.target.value; render(true); } },
-          ui.bridges.map((x) => h('option', { value: x.id, selected: x.id === b.id }, x.track || 'Unnamed insert')))
+        ? choice('bridge', b.id, ui.bridges.map((x) => ({ value: x.id, label: x.track || 'Unnamed insert' })), (v) => { ui.bridgeSel = v; }, { cls: 'small' })
         : h('span', { class: 'pill st-works-full' }, b.track || 'Bridge connected')),
     h('div', { class: 'small muted', style: 'margin-top:4px' }, `${chain.length} plugin${chain.length === 1 ? '' : 's'}${latency ? ` · ${latency} samples latency` : ''}${b.sampleRate ? ` · ${Math.round(b.sampleRate / 100) / 10} kHz` : ''}`),
     chain.length ? h('div', { class: 'list', style: 'margin-top:8px' }, chain.map((slot, i) => h('div', { class: `item ${slot.bypass ? 'off' : ''}`, style: 'flex-wrap:wrap' },
@@ -439,12 +461,10 @@ function mixTab() {
     h('h3', {}, 'Add a plugin'),
     picks.length
       ? h('div', { class: 'row' },
-        h('select', { style: 'flex:1;min-width:0', onChange: (e) => { ui.addPick = e.target.value; render(true); } },
-          h('option', { value: '' }, 'Pick a plugin…'),
-          picks.map((p) => h('option', { value: p.path, selected: ui.addPick === p.path }, `${p.name} · ${p.category.split(' (')[0]}`))),
+        choice('addPick', ui.addPick, picks.map((p) => ({ value: p.path, label: `${p.name} · ${p.category.split(' (')[0]}` })), (v) => { ui.addPick = v; }, { style: 'flex:1;min-width:0', placeholder: 'Pick a plugin…' }),
         h('button', { class: 'btn sm primary', disabled: ui.bridgeBusy || !ui.addPick, onClick: async () => {
           const r = await bridgeOrder({ t: 'add', path: ui.addPick }, '');
-          if (r?.ok) ui.addPick = '';
+          if (r?.ok) { ui.addPick = ''; render(true); }
         } }, ui.bridgeBusy ? 'Loading…' : 'Add'))
       : h('div', { class: 'small muted' }, 'Only plugins that passed the sandbox test can go in the chain. Open Plugins and click "Test plugins".'),
     ui.bridgeMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn);user-select:text' }, ui.bridgeMsg) : null,
@@ -459,7 +479,7 @@ async function runInstallBridge() {
   render(true);
   try {
     const r = await ae.installBridge();
-    ui.bridgeMsg = r.ok
+    ui.installBridgeMsg = r.ok
       ? `Installed in ${r.folder}. Now run "Find plugins" in FL (Options > Manage plugins).`
       : r.error;
   } finally {
@@ -561,9 +581,7 @@ function presetBar(busy) {
   }
   return h('div', { class: 'row', style: 'margin-bottom:10px' },
     h('span', { class: 'muted small' }, 'Preset'),
-    h('select', { disabled: busy, style: 'flex:1;min-width:0', onChange: (e) => applyPreset(e.target.value) },
-      h('option', { value: '', selected: !active }, 'Custom'),
-      list.map((p) => h('option', { value: p.name, selected: active?.name === p.name }, p === active && edited ? `${p.name} (edited)` : p.name))),
+    choice('preset', active ? active.name : '', [{ value: '', label: 'Custom' }, ...list.map((p) => ({ value: p.name, label: p === active && edited ? `${p.name} (edited)` : p.name }))], (v) => applyPreset(v), { disabled: busy, style: 'flex:1;min-width:0' }),
     h('button', { class: 'btn sm', disabled: busy, onClick: () => { ui.presetNaming = active ? active.name : ''; render(true); } }, 'Save'),
     active ? h('button', { class: 'btn sm ghost', disabled: busy, title: `Delete "${active.name}"`, onClick: deletePreset }, 'Delete') : null);
 }
@@ -659,8 +677,7 @@ function takesTab() {
         h('div', { class: 'name' }, t.label),
         h('div', { class: 'sub' }, `${t.tracks || ''}${t.double ? ' · double' : ''}${t.reason === 'end' ? ' · reached punch-out' : ''}`)),
       h('span', { class: pill[t.status]?.[0] || 'pill' }, pill[t.status]?.[1] || t.status),
-      h('select', { class: 'small', style: 'padding:2px 4px', onChange: (e) => session.mark(t.id, e.target.value) },
-        ['new', 'kept', 'redo'].map((v) => h('option', { value: v, selected: t.status === v }, pill[v][1])))))),
+      choice(`take-${t.id}`, t.status, ['new', 'kept', 'redo'].map((v) => ({ value: v, label: pill[v][1] })), (v) => session.mark(t.id, v), { cls: 'small' })))),
     h('div', { class: 'card small muted' }, 'Suggested comps (best line from each take, judged on pitch, timing, noise and energy) need to hear the audio, so they arrive with the Bridge plugin.'),
   ];
 }
@@ -825,9 +842,7 @@ function settingsTab() {
       h('div', { class: 'kv' },
         h('label', {}, 'Pre-roll bars'), numInput(o.preRollBars, (v) => setOption('preRollBars', Math.max(0, v)), { min: 0 }),
         h('label', {}, 'Beats per bar'), numInput(o.beatsPerBar, (v) => setOption('beatsPerBar', Math.max(1, v))),
-        h('label', {}, 'Punch method'), h('select', { onChange: (e) => setOption('punchMethod', e.target.value) },
-          h('option', { value: 'dropin', selected: o.punchMethod === 'dropin' }, 'Drop in on the line'),
-          h('option', { value: 'preroll', selected: o.punchMethod === 'preroll' }, 'Record the pre-roll too')),
+        h('label', {}, 'Punch method'), choice('punchMethod', o.punchMethod, [{ value: 'dropin', label: 'Drop in on the line' }, { value: 'preroll', label: 'Record the pre-roll too' }], (v) => setOption('punchMethod', v)),
         h('label', {}, 'Default line length'), numInput(o.defaultLineBars, (v) => setOption('defaultLineBars', Math.max(1, v))),
         h('label', {}, 'Auto-continue'), h('div', { class: 'row' }, numInput(o.autoContinueSec, (v) => setOption('autoContinueSec', Math.max(0, v)), { min: 0 }), h('span', { class: 'small muted' }, 'seconds (0 = wait for me)')))),
     h('div', { class: 'card' },

@@ -63,14 +63,21 @@ export function lastStage(stderr) {
 }
 
 export function parseReport(stdout) {
-  const text = String(stdout).trim();
-  const start = text.indexOf('{');
-  if (start < 0) return null;
-  try {
-    return JSON.parse(text.slice(start));
-  } catch {
-    return null;
+  // The loader prints its report as one JSON line. Plugins can print their own text to
+  // stdout too (some print braces), so read lines from the end and take the last report.
+  const lines = String(stdout).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const start = line.indexOf('{');
+    if (start < 0) continue;
+    try {
+      const parsed = JSON.parse(line.slice(start));
+      if (parsed && typeof parsed === 'object' && 'ok' in parsed) return parsed;
+    } catch {
+      // not the report; keep looking
+    }
   }
+  return null;
 }
 
 // Turn a test run into a status for the Plugins tab.
