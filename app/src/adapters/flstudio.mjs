@@ -6,7 +6,7 @@ import { toSysex, fromSysex, parseState } from '../core/protocol.mjs';
 import { flSupport } from '../core/versions.mjs';
 
 // The FL script version this app expects (fl-script/AutioEngineer/device_AutioEngineer.py).
-export const SCRIPT_VERSION = '0.1.1';
+export const SCRIPT_VERSION = '0.1.2';
 
 export const DEFAULT_PORTS = { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' };
 

@@ -5,6 +5,7 @@ import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/
 import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
 import { FL_SUPPORTED } from '../src/core/versions.mjs';
+import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
 
 if (!window.ae) {
   const { installDevBridge } = await import('./dev-bridge.mjs');
@@ -57,12 +58,22 @@ const ui = {
   scanning: false,
   pluginFilter: 'all',
   pluginQuery: '',
+  presetNaming: null, // text while naming a new preset
   lyricsEdit: false,
   stamping: false,
   stampIndex: 0,
   installMsg: '',
   ports: { toFl: false, fromFl: false },
   boothOpen: false,
+  testing: false,
+  testProgress: null,
+  testMsg: '',
+  bridges: [], // Bridge plugins connected right now (one per DAW insert)
+  bridgeInfo: null, // installed? bundled?
+  bridgeSel: null,
+  bridgeMsg: '',
+  bridgeBusy: false,
+  addPick: '',
 };
 let settings;
 let appInfo;
@@ -86,6 +97,15 @@ async function init() {
     ui.scanProgress = p;
     render(true);
   });
+  ae.onTestProgress?.((p) => {
+    ui.testProgress = p;
+    render(true);
+  });
+  ae.onBridges?.((list) => {
+    ui.bridges = list;
+    render(true);
+  });
+  refreshBridges();
   ae.onBoothReady(() => sendBooth());
   ae.onBoothClosed(() => {
     ui.boothOpen = false;
@@ -187,9 +207,10 @@ function structureKey() {
   if (!snap) return `${ui.mode}`;
   const { daw, ...rest } = snap;
   const dawKey = { ...daw, pos: undefined, bar: undefined };
-  const { scan, ...uiRest } = ui;
+  const { scan, presetNaming, ...uiRest } = ui;
+  uiRest.naming = presetNaming !== null;
   const link = adapter?.stats ? [adapter.stats, adapter.listPorts?.()] : null;
-  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
 function render(force = false) {
@@ -327,10 +348,123 @@ function tabView(tab) {
     case 'takes': return takesTab();
     case 'lyrics': return lyricsTab();
     case 'plugins': return pluginsTab();
-    case 'mix': return laterTab('Mix', 'Vocal cleanup, tuning, your vocal chain, reverb and delay, balanced to the beat. Uses your own plugins through the Bridge plugin.');
+    case 'mix': return mixTab();
     case 'master': return laterTab('Master', 'Streaming-ready loudness for Spotify, Apple Music, YouTube or club, with true-peak safety and reference matching.');
     case 'settings': return settingsTab();
     default: return h('div');
+  }
+}
+
+// ---- Mix tab: the vocal chain inside the Bridge plugin ------------------------
+async function refreshBridges() {
+  if (!ae.bridgeInfo) return;
+  const info = await ae.bridgeInfo();
+  ui.bridgeInfo = info;
+  ui.bridges = info.bridges || [];
+  render(true);
+}
+
+async function bridgeOrder(order, okMsg = '') {
+  const b = currentBridge();
+  if (!b) return null;
+  ui.bridgeBusy = true;
+  ui.bridgeMsg = '';
+  render(true);
+  try {
+    const r = await ae.bridgeRequest(b.id, order);
+    ui.bridgeMsg = r?.ok ? okMsg : r?.error || 'The Bridge did not answer.';
+    return r;
+  } finally {
+    ui.bridgeBusy = false;
+    render(true);
+  }
+}
+
+function currentBridge() {
+  const list = ui.bridges || [];
+  return list.find((b) => b.id === ui.bridgeSel) || list.find((b) => /vox|vocal|voc\b|lead|mic/i.test(b.track || '')) || list[0] || null;
+}
+
+function chainCandidates() {
+  const off = new Set(settings.disabledPlugins);
+  return (ui.scan?.plugins || []).filter((p) => p.status === 'works-full' && p.path && !off.has(p.id) && !p.test?.isInstrument);
+}
+
+function mixTab() {
+  const out = [];
+  const b = currentBridge();
+  const info = ui.bridgeInfo;
+  if (!b) {
+    const installed = info?.installed;
+    out.push(h('div', { class: 'card' },
+      h('h3', {}, 'Vocal chain'),
+      h('p', { class: 'small', style: 'margin:0 0 8px' }, 'Your own plugins, run by AutioEngineer, on the vocal track. The AutioEngineer Bridge plugin sits on that mixer insert in FL and hosts the chain, so you hear it while you record.'),
+      h('ol', { class: 'steps small' },
+        h('li', {}, installed ? h('span', {}, 'Bridge installed in ', h('code', { style: 'user-select:text' }, info.folder), '. ') : 'Install the Bridge plugin. ',
+          h('button', { class: 'btn sm', style: 'margin-left:4px', disabled: ui.bridgeBusy, onClick: runInstallBridge }, installed ? 'Reinstall' : 'Install the Bridge')),
+        installed && !info.system ? h('li', {}, 'FL needs to look in that folder once: Options > Manage plugins > Plugin search paths, click the folder icon and add the folder above.') : null,
+        h('li', {}, 'In FL: Options > Manage plugins > Find plugins. "AutioEngineer Bridge" shows up under Effects.'),
+        h('li', {}, 'Put "AutioEngineer Bridge" in a slot on your vocal insert in the mixer.'),
+        h('li', {}, 'It connects by itself. Name the insert "Vocal" or "Lead Vox" so AutioEngineer picks it.')),
+      ui.bridgeMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn);user-select:text' }, ui.bridgeMsg) : null,
+      info?.error ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn)' }, info.error) : null));
+    return out;
+  }
+
+  const chain = b.chain || [];
+  const latency = chain.filter((s) => !s.bypass).reduce((n, s) => n + (s.latency || 0), 0);
+  out.push(h('div', { class: 'card' },
+    h('div', { class: 'row' },
+      h('h3', { style: 'margin:0' }, 'Vocal chain'),
+      h('div', { class: 'spacer' }),
+      ui.bridges.length > 1
+        ? h('select', { class: 'small', onChange: (e) => { ui.bridgeSel = e.target.value; render(true); } },
+          ui.bridges.map((x) => h('option', { value: x.id, selected: x.id === b.id }, x.track || 'Unnamed insert')))
+        : h('span', { class: 'pill st-works-full' }, b.track || 'Bridge connected')),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, `${chain.length} plugin${chain.length === 1 ? '' : 's'}${latency ? ` · ${latency} samples latency` : ''}${b.sampleRate ? ` · ${Math.round(b.sampleRate / 100) / 10} kHz` : ''}`),
+    chain.length ? h('div', { class: 'list', style: 'margin-top:8px' }, chain.map((slot, i) => h('div', { class: `item ${slot.bypass ? 'off' : ''}`, style: 'flex-wrap:wrap' },
+      h('div', { class: 'main' },
+        h('div', { class: 'name' }, `${i + 1}. ${slot.name}`),
+        h('div', { class: 'sub' }, [slot.vendor, `${slot.params} controls`, slot.latency ? `${slot.latency} smp` : ''].filter(Boolean).join(' · '))),
+      h('div', { class: 'row', style: 'gap:4px;margin-left:auto' },
+        h('button', { class: 'btn sm ghost', title: 'Move up', disabled: ui.bridgeBusy || i === 0, onClick: () => bridgeOrder({ t: 'move', slot: slot.slot, to: i - 1 }) }, '↑'),
+        h('button', { class: 'btn sm ghost', title: 'Move down', disabled: ui.bridgeBusy || i === chain.length - 1, onClick: () => bridgeOrder({ t: 'move', slot: slot.slot, to: i + 1 }) }, '↓'),
+        h('button', { class: 'btn sm', disabled: ui.bridgeBusy, onClick: () => bridgeOrder({ t: 'bypass', slot: slot.slot, on: !slot.bypass }) }, slot.bypass ? 'Off' : 'On'),
+        h('button', { class: 'btn sm', disabled: ui.bridgeBusy || !slot.hasEditor, onClick: () => bridgeOrder({ t: 'show', slot: slot.slot, on: true }) }, 'Open'),
+        h('button', { class: 'btn sm ghost', title: 'Remove', disabled: ui.bridgeBusy, onClick: () => bridgeOrder({ t: 'remove', slot: slot.slot }) }, '✕')))))
+      : h('div', { class: 'small faint', style: 'margin-top:8px' }, 'Empty. Add your first plugin below; it goes on the vocal insert in FL right away.')));
+
+  const picks = chainCandidates();
+  out.push(h('div', { class: 'card' },
+    h('h3', {}, 'Add a plugin'),
+    picks.length
+      ? h('div', { class: 'row' },
+        h('select', { style: 'flex:1;min-width:0', onChange: (e) => { ui.addPick = e.target.value; render(true); } },
+          h('option', { value: '' }, 'Pick a plugin…'),
+          picks.map((p) => h('option', { value: p.path, selected: ui.addPick === p.path }, `${p.name} · ${p.category.split(' (')[0]}`))),
+        h('button', { class: 'btn sm primary', disabled: ui.bridgeBusy || !ui.addPick, onClick: async () => {
+          const r = await bridgeOrder({ t: 'add', path: ui.addPick }, '');
+          if (r?.ok) ui.addPick = '';
+        } }, ui.bridgeBusy ? 'Loading…' : 'Add'))
+      : h('div', { class: 'small muted' }, 'Only plugins that passed the sandbox test can go in the chain. Open Plugins and click "Test plugins".'),
+    ui.bridgeMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn);user-select:text' }, ui.bridgeMsg) : null,
+    h('div', { class: 'small faint', style: 'margin-top:8px' }, 'The chain is saved in your FL project with the Bridge, so it comes back when you reopen the beat.')));
+
+  out.push(h('div', { class: 'card small muted' }, h('h3', {}, 'Coming next'), 'Automatic cleanup, tuning, compression and space, set by ear and balanced to the beat.'));
+  return out;
+}
+
+async function runInstallBridge() {
+  ui.bridgeBusy = true;
+  render(true);
+  try {
+    const r = await ae.installBridge();
+    ui.bridgeMsg = r.ok
+      ? `Installed in ${r.folder}. Now run "Find plugins" in FL.`
+      : r.error;
+  } finally {
+    ui.bridgeBusy = false;
+    await refreshBridges();
   }
 }
 
@@ -360,6 +494,7 @@ function sessionTab() {
   // Recording Style
   out.push(h('div', { class: 'card' },
     h('h3', {}, 'Recording Style'),
+    presetBar(busy),
     h('div', { class: 'seg' }, Object.entries(STYLES).map(([id, st]) => h('button', { class: s.style === id ? 'on' : '', disabled: busy, onClick: () => session.setStyle(id) }, st.name))),
     h('div', { class: 'small muted', style: 'margin-top:8px' }, STYLES[s.style].blurb),
     s.style === 'one-take' ? oneTakeControls() : punchControls()));
@@ -406,6 +541,59 @@ function hotkeyLine() {
 
 function numInput(value, onChange, { min = 1, step = 1, width = 64 } = {}) {
   return h('input', { type: 'number', value: String(value), min: String(min), step: String(step), style: `width:${width}px`, onChange: (e) => onChange(Number(e.target.value)) });
+}
+
+// ---- Recording presets -------------------------------------------------------
+function presetBar(busy) {
+  const list = settings.presets || [];
+  const active = findPreset(list, settings.activePreset);
+  const edited = presetChanged(active, snap.style, snap.options);
+  if (ui.presetNaming !== null) {
+    const saveBtn = h('button', { class: 'btn sm primary', onClick: savePreset }, findPreset(list, ui.presetNaming) ? 'Replace' : 'Save');
+    const input = h('input', { type: 'text', value: ui.presetNaming, placeholder: 'Preset name', maxlength: '40', style: 'flex:1;min-width:0',
+      onInput: (e) => { ui.presetNaming = e.target.value; saveBtn.textContent = findPreset(list, e.target.value) ? 'Replace' : 'Save'; },
+      onKeydown: (e) => { if (e.key === 'Enter') savePreset(); if (e.key === 'Escape') { ui.presetNaming = null; render(true); } } });
+    setTimeout(() => input.focus(), 0);
+    return h('div', { style: 'margin-bottom:10px' },
+      h('div', { class: 'row' }, input, saveBtn,
+        h('button', { class: 'btn sm ghost', onClick: () => { ui.presetNaming = null; render(true); } }, 'Cancel')),
+      h('div', { class: 'small faint', style: 'margin-top:4px' }, 'Saves the style, pre-roll, punch method, auto-continue and line length.'));
+  }
+  return h('div', { class: 'row', style: 'margin-bottom:10px' },
+    h('span', { class: 'muted small' }, 'Preset'),
+    h('select', { disabled: busy, style: 'flex:1;min-width:0', onChange: (e) => applyPreset(e.target.value) },
+      h('option', { value: '', selected: !active }, 'Custom'),
+      list.map((p) => h('option', { value: p.name, selected: active?.name === p.name }, p === active && edited ? `${p.name} (edited)` : p.name))),
+    h('button', { class: 'btn sm', disabled: busy, onClick: () => { ui.presetNaming = active ? active.name : ''; render(true); } }, 'Save'),
+    active ? h('button', { class: 'btn sm ghost', disabled: busy, title: `Delete "${active.name}"`, onClick: deletePreset }, 'Delete') : null);
+}
+
+async function applyPreset(name) {
+  const p = findPreset(settings.presets, name);
+  if (!p) {
+    await save({ activePreset: null });
+    render(true);
+    return;
+  }
+  const options = { ...settings.options, ...p.options };
+  await save({ options, activePreset: p.name });
+  session.setOptions(options);
+  session.setStyle(p.style);
+  render(true);
+}
+
+async function savePreset() {
+  const name = cleanName(ui.presetNaming);
+  if (!name) return;
+  const preset = capturePreset(name, snap.style, settings.options);
+  ui.presetNaming = null;
+  await save({ presets: upsertPreset(settings.presets, preset), activePreset: preset.name });
+  render(true);
+}
+
+async function deletePreset() {
+  await save({ presets: removePreset(settings.presets, settings.activePreset), activePreset: null });
+  render(true);
 }
 
 function oneTakeControls() {
@@ -546,14 +734,32 @@ async function runScan() {
   }
 }
 
+async function runTests(force) {
+  ui.testing = true;
+  ui.testMsg = '';
+  ui.testProgress = { step: 0, steps: 1, label: 'Starting the sandbox test…' };
+  render(true);
+  try {
+    const r = await ae.testPlugins({ force });
+    if (r?.ok) ui.scan = r.scan;
+    else ui.testMsg = r?.error || 'The test did not run.';
+  } finally {
+    ui.testing = false;
+    ui.testProgress = null;
+    render(true);
+  }
+}
+
 function pluginsTab() {
   const scan = ui.scan;
   const out = [];
   out.push(h('div', { class: 'row' },
-    h('button', { class: 'btn primary sm', disabled: ui.scanning, onClick: runScan }, ui.scanning ? 'Scanning…' : scan ? 'Rescan' : 'Scan plugins'),
+    h('button', { class: 'btn primary sm', disabled: ui.scanning || ui.testing, onClick: runScan }, ui.scanning ? 'Scanning…' : scan ? 'Rescan' : 'Scan plugins'),
+    scan ? h('button', { class: 'btn sm', disabled: ui.scanning || ui.testing, title: 'Loads each VST3 in its own sandbox process to see if it really works', onClick: () => runTests(false) }, ui.testing ? 'Testing…' : 'Test plugins') : null,
     scan ? h('span', { class: 'small muted' }, `Last scan ${new Date(scan.scannedAt).toLocaleString()}`) : null));
-  if (ui.scanProgress) {
-    const p = ui.scanProgress;
+  if (ui.testMsg) out.push(h('div', { class: 'small', style: 'color:var(--warn)' }, ui.testMsg));
+  if (ui.scanProgress || ui.testProgress) {
+    const p = ui.scanProgress || ui.testProgress;
     out.push(h('div', {}, h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((p.step / p.steps) * 100)}%` })), h('div', { class: 'small faint', style: 'margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.label)));
   }
   if (!scan) {

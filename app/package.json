@@ -1,7 +1,7 @@
 {
   "name": "autioengineer",
   "productName": "AutioEngineer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "AI recording engineer overlay for your DAW. Prototype: FL Studio.",
   "type": "module",
   "main": "main.mjs",
@@ -19,9 +19,37 @@
   },
   "build": {
     "appId": "com.autioengineer.app",
-    "files": ["main.mjs", "preload.cjs", "renderer/**", "src/**", "package.json"],
-    "extraResources": [{ "from": "../fl-script", "to": "fl-script", "filter": ["AutioEngineer/**"] }],
-    "win": { "target": "portable", "artifactName": "AutioEngineer-${version}-win-portable.exe" },
-    "mac": { "target": "zip", "category": "public.app-category.music", "identity": null }
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "renderer/**",
+      "src/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../fl-script",
+        "to": "fl-script",
+        "filter": [
+          "AutioEngineer/**"
+        ]
+      },
+      {
+        "from": "native",
+        "to": "native",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": "portable",
+      "artifactName": "AutioEngineer-${version}-win-portable.exe"
+    },
+    "mac": {
+      "target": "zip",
+      "category": "public.app-category.music",
+      "identity": null
+    }
   }
 }

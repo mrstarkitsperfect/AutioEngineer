@@ -174,6 +174,17 @@ class BridgeTests(unittest.TestCase):
         _, s = self.script.decode([m for m in messages(self.fl) if m.startswith("state|")][-1])
         self.assertEqual(s["heard"], "2")
 
+    def test_own_messages_looping_back_are_ignored(self):
+        # FL puts the "to FL" output on our port, so everything we send comes back.
+        self.send("hello")
+        echoes = messages(self.fl)
+        self.fl.sent.clear()
+        for text in echoes:
+            self.send(text)
+        self.assertEqual(messages(self.fl), [])  # no reply, so no loop
+        self.assertEqual(self.script.bridge.heard, 1)
+        self.assertGreaterEqual(self.script.bridge.echoes, 2)
+
     def test_init_works_without_output_port(self):
         self.fl.assigned = False
         self.script.OnInit()  # prints a hint, must not raise

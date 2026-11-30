@@ -27,11 +27,52 @@ jobs:
           npm ci
           npm test
 
-  build-windows:
-    needs: test
+  # The Bridge VST3 and the plugin test-loader (C++ / JUCE), plus the tests that run
+  # the real Bridge and a deliberately crashing plugin.
+  build-native:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: bridge/build/_deps
+          key: juce-9.0.5-${{ runner.os }}
+      - name: Configure
+        run: cmake -S bridge -B bridge/build -DAE_TEST_PLUGINS=ON
+      - name: Build
+        run: cmake --build bridge/build --config Release --parallel --target AETestLoader AEBridge_VST3 AETestGood_VST3 AETestCrash_VST3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Native tests (real Bridge + sandbox crash test)
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          AE_NATIVE_BUILD: ${{ github.workspace }}/bridge/build
+        run: |
+          npm ci
+          node --test test/bridgelink.test.mjs
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p native
+          cp bridge/build/AETestLoader_artefacts/Release/AETestLoader.exe native/
+          cp -r "bridge/build/AEBridge_artefacts/Release/VST3/AutioEngineer Bridge.vst3" native/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows
+          path: native
+          if-no-files-found: error
+
+  build-windows:
+    needs: [test, build-native]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows
+          path: app/native
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -44,4 +85,9 @@ jobs:
         with:
           name: AutioEngineer-windows
           path: app/dist/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutioEngineer-Bridge-VST3
+          path: app/native/AutioEngineer Bridge.vst3
           if-no-files-found: error

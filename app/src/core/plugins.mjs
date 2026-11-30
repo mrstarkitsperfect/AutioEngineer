@@ -6,8 +6,8 @@
 //   works-basic    loads, but only presets / a few parameters can be set
 //   not-supported  no way to use or control it here
 //   crashed        failed the sandbox test-load
-// This build has no Bridge plugin and no sandbox test-load yet, so nothing is
-// marked works-full or crashed. The statuses say exactly why.
+// The scan alone never claims works-full or crashed: those come from the sandbox
+// test-load (plugintest.mjs), which actually loads each VST3 in its own process.
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -96,11 +96,12 @@ export function classify(p, { daw = 'fl', platform = process.platform } = {}) {
   if (p.format === 'au' && platform !== 'darwin') return { status: 'not-supported', reason: 'Audio Units only exist on macOS.' };
   if (p.missing) return { status: 'not-supported', reason: 'FL Studio lists it, but the plugin file is gone. Reinstall it or rescan in FL.' };
   if (p.problem) return { status: 'not-supported', reason: p.problem };
-  if (p.stock) return { status: 'works-basic', reason: 'FL Studio stock plugin. AutioEngineer can pick presets; full control comes with the Bridge plugin.' };
+  if (p.stock) return { status: 'works-basic', reason: 'FL Studio stock plugin. Works inside FL; the Bridge can only host VST3 plugins, so AutioEngineer can\'t set its controls directly.' };
   if (p.arch === 'x86') return { status: 'works-basic', reason: '32-bit plugin. FL runs it through its bridge, which can be less stable. A 64-bit version is better.' };
-  if (p.format === 'clap' && daw === 'fl') return { status: 'works-basic', reason: 'CLAP plugin. Newer FL Studio versions load CLAP; full control comes with the Bridge plugin.' };
+  if (p.format === 'clap' && daw === 'fl') return { status: 'works-basic', reason: 'CLAP plugin. Newer FL Studio versions load CLAP, but the Bridge hosts VST3 only. Use its VST3 version for full control.' };
+  if (p.format === 'vst2') return { status: 'works-basic', reason: 'VST2 plugin. Works inside FL, but the Bridge hosts VST3 only. Use its VST3 version for full control.' };
   const seen = p.seenByDaw ? 'FL Studio has this in its plugin list. ' : '';
-  return { status: 'works-basic', reason: `${seen}Loads in your DAW. Full parameter control comes with the Bridge plugin (next build).` };
+  return { status: 'works-basic', reason: `${seen}Not tested yet. Click "Test plugins" to load it in a sandbox; if it passes, the Bridge can control it fully.` };
 }
 
 // Windows DLL architecture from the PE header: x64, x86, arm64, or null.

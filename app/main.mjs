@@ -8,6 +8,8 @@ import { SettingsStore } from './src/core/settings.mjs';
 import { detectInstalled } from './src/core/daws.mjs';
 import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
 import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDir } from './src/core/flpaths.mjs';
+import { testAll, applyTests, testable, cacheKey } from './src/core/plugintest.mjs';
+import { BridgeLink } from './src/core/bridgelink.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke-test');
@@ -27,6 +29,7 @@ let store;
 let overlay;
 let booth;
 let mode = 'setup';
+const bridgeLink = new BridgeLink();
 
 function serveApp() {
   protocol.handle('app', async (req) => {
@@ -192,6 +195,134 @@ function installScript() {
   return { ok: true, paths };
 }
 
+// ---- native parts (bridge/ folder, built by CI) -----------------------------
+// Packaged: resources/native. From the code: AE_NATIVE_BUILD or bridge/build.
+function nativeDirs() {
+  return [path.join(process.resourcesPath || '', 'native'), process.env.AE_NATIVE_BUILD, path.join(here, '..', 'bridge', 'build')].filter(Boolean);
+}
+
+function findNative(name) {
+  for (const root of nativeDirs()) {
+    const hit = searchDir(root, name, 0);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function searchDir(dir, name, depth) {
+  if (depth > 5 || !fs.existsSync(dir)) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const e of entries) if (e.name === name) return path.join(dir, e.name);
+  for (const e of entries) {
+    if (e.isDirectory() && !e.name.endsWith('.vst3') && e.name !== '_deps') {
+      const hit = searchDir(path.join(dir, e.name), name, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+const LOADER = process.platform === 'win32' ? 'AETestLoader.exe' : 'AETestLoader';
+const BRIDGE_BUNDLE = 'AutioEngineer Bridge.vst3';
+
+function readJson(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+const userFile = (name) => path.join(app.getPath('userData'), name);
+
+// Where VST3 plugins go. The system folder needs admin rights on Windows, so fall
+// back to the per-user VST3 folder (FL needs it added once under Manage plugins).
+function vst3Targets() {
+  if (process.platform === 'win32') {
+    const common = process.env.CommonProgramFiles || 'C:\\Program Files\\Common Files';
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return [{ dir: path.join(common, 'VST3'), system: true }, { dir: path.join(local, 'Programs', 'Common', 'VST3'), system: false }];
+  }
+  if (process.platform === 'darwin') return [{ dir: path.join(os.homedir(), 'Library', 'Audio', 'Plug-Ins', 'VST3'), system: false }];
+  return [{ dir: path.join(os.homedir(), '.vst3'), system: false }];
+}
+
+function installBridge() {
+  const src = findNative(BRIDGE_BUNDLE);
+  if (!src) return { ok: false, error: 'This copy of the app does not include the Bridge plugin. Use the build from the pull request.' };
+  const errors = [];
+  for (const target of vst3Targets()) {
+    const dest = path.join(target.dir, BRIDGE_BUNDLE);
+    try {
+      fs.mkdirSync(target.dir, { recursive: true });
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.cpSync(src, dest, { recursive: true });
+      return { ok: true, path: dest, system: target.system, folder: target.dir };
+    } catch (err) {
+      errors.push(err.code === 'EBUSY' || (err.code === 'EPERM' && String(err.path || '').includes(BRIDGE_BUNDLE)) ? 'FL Studio has the Bridge open. Close FL Studio, then install again.' : `${target.dir}: ${err.code || err.message}`);
+    }
+  }
+  return { ok: false, error: `Couldn't copy the Bridge plugin. ${errors.join(' ')}` };
+}
+
+function bridgeInstalled() {
+  for (const t of vst3Targets()) {
+    const dest = path.join(t.dir, BRIDGE_BUNDLE);
+    if (fs.existsSync(dest)) return { installed: true, path: dest, system: t.system, folder: t.dir };
+  }
+  return { installed: false };
+}
+
+let testing = null;
+async function testPlugins(sender, { force = false } = {}) {
+  if (testing) return testing;
+  testing = (async () => {
+    const loader = findNative(LOADER);
+    if (!loader) return { ok: false, error: 'This copy of the app does not include the plugin tester. Use the build from the pull request.' };
+    const scan = readJson(userFile('plugins.json'), null);
+    if (!scan) return { ok: false, error: 'Scan your plugins first.' };
+    const cache = readJson(userFile('plugin-tests.json'), {});
+    const outcomes = await testAll(scan.plugins, {
+      loader,
+      cache,
+      force,
+      stat: (p) => fs.promises.stat(p),
+      onProgress: (p) => sender.send('plugins:testProgress', p),
+    });
+    fs.writeFileSync(userFile('plugin-tests.json'), JSON.stringify({ ...cache, ...outcomes }));
+    const result = applyTests(scan, outcomes);
+    fs.writeFileSync(userFile('plugins.json'), JSON.stringify(result));
+    return { ok: true, scan: result };
+  })();
+  try {
+    return await testing;
+  } finally {
+    testing = null;
+  }
+}
+
+// After a fresh scan, keep the results of earlier tests for plugins that haven't changed.
+function reuseTests(scan) {
+  const cache = readJson(userFile('plugin-tests.json'), {});
+  const outcomes = {};
+  for (const p of scan.plugins) {
+    if (!testable(p)) continue;
+    let st = null;
+    try {
+      st = fs.statSync(p.path);
+    } catch {
+      continue;
+    }
+    const hit = cache[cacheKey(p, st)];
+    if (hit) outcomes[p.id] = hit;
+  }
+  return Object.keys(outcomes).length ? applyTests(scan, outcomes) : scan;
+}
+
 function wireIpc() {
   ipcMain.handle('settings:get', () => store.get());
   ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
@@ -212,9 +343,14 @@ function wireIpc() {
       disabled: s.disabledPlugins,
       onProgress: (p) => e.sender.send('plugins:progress', p),
     });
-    fs.writeFileSync(path.join(app.getPath('userData'), 'plugins.json'), JSON.stringify(result));
-    return result;
+    const withTests = reuseTests(result);
+    fs.writeFileSync(path.join(app.getPath('userData'), 'plugins.json'), JSON.stringify(withTests));
+    return withTests;
   });
+  ipcMain.handle('plugins:test', (e, opts) => testPlugins(e.sender, opts || {}));
+  ipcMain.handle('bridge:list', () => ({ bridges: bridgeLink.list(), error: bridgeLink.error, ...bridgeInstalled(), bundled: Boolean(findNative(BRIDGE_BUNDLE)) }));
+  ipcMain.handle('bridge:request', (_e, { id, order }) => bridgeLink.request(id, order));
+  ipcMain.handle('bridge:install', () => installBridge());
   ipcMain.handle('fl:installScript', () => installScript());
   ipcMain.handle('fl:pickUserData', async () => {
     const res = await dialog.showOpenDialog(overlay, {
@@ -258,6 +394,8 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(allow.has(perm)));
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => allow.has(perm));
   wireIpc();
+  await bridgeLink.start();
+  bridgeLink.on((list) => overlay?.webContents.send('bridge:list', list));
   createOverlay();
   hotkeyInfo = registerHotkeys();
   overlay.webContents.once('did-finish-load', () => setMode(store.get().setupDone ? 'collapsed' : 'setup'));
@@ -274,5 +412,8 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  bridgeLink.stop();
+});
 app.on('window-all-closed', () => app.quit());
