@@ -973,7 +973,7 @@ function flSetupSteps(compact) {
         h('button', { class: 'btn sm ghost', title: "Use this if FL's Options > File > User data folder is somewhere else", onClick: async () => { const r = await ae.pickFlUserData(); if (!r.canceled) showInstall(r); } }, "Pick FL's folder")),
       ui.installMsg ? h('div', { class: 'faint', style: 'user-select:text' }, ui.installMsg) : null),
     h('li', {}, h('b', {}, 'Turn it on in FL Studio. '), 'Restart FL Studio, then open Options > MIDI settings. Under Input, pick ', h('code', {}, p.toFl), ', set Controller type to ', h('b', {}, 'AutioEngineer'), ', click Enable, and give it port number 200. Under Output, pick ', h('code', {}, p.fromFl), ' and give it the same port number, 200.'),
-    h('li', {}, h('b', {}, 'Test it. '), 'Click Test connection. All three checks turn green.'));
+    h('li', {}, h('b', {}, 'Test it. '), 'Click Test connection. All three checks turn purple.'));
 }
 
 init();
