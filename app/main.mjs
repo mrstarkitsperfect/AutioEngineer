@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
 import { SettingsStore } from './src/core/settings.mjs';
 import { detectInstalled } from './src/core/daws.mjs';
 import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
@@ -251,22 +252,56 @@ function vst3Targets() {
   return [{ dir: path.join(os.homedir(), '.vst3'), system: false }];
 }
 
-function installBridge() {
+function copyBundle(src, dir) {
+  const dest = path.join(dir, BRIDGE_BUNDLE);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.cpSync(src, dest, { recursive: true });
+  return dest;
+}
+
+// Windows: Common Files\VST3 needs admin rights. Ask once (UAC prompt) and copy with robocopy.
+function copyBundleElevated(src, dir) {
+  const dest = path.join(dir, BRIDGE_BUNDLE);
+  const q = (s) => `'"${s.replace(/'/g, "''")}"'`;
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$p = Start-Process -FilePath robocopy.exe -ArgumentList @(${q(src)}, ${q(dest)}, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS') -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
+    'exit $p.ExitCode',
+  ].join('; ');
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (err) => {
+      // robocopy: exit codes below 8 mean success. A declined UAC prompt makes Start-Process throw.
+      const code = err ? (typeof err.code === 'number' ? err.code : 99) : 0;
+      const binary = path.join(dest, 'Contents', 'x86_64-win', BRIDGE_BUNDLE);
+      resolve(code < 8 && fs.existsSync(binary) ? { ok: true, dest } : { ok: false, declined: code >= 8 });
+    });
+  });
+}
+
+async function installBridge() {
   const src = findNative(BRIDGE_BUNDLE);
   if (!src) return { ok: false, error: 'This copy of the app does not include the Bridge plugin. Use the build from the pull request.' };
   const errors = [];
   for (const target of vst3Targets()) {
-    const dest = path.join(target.dir, BRIDGE_BUNDLE);
     try {
-      fs.mkdirSync(target.dir, { recursive: true });
-      fs.rmSync(dest, { recursive: true, force: true });
-      fs.cpSync(src, dest, { recursive: true });
+      const dest = copyBundle(src, target.dir);
       return { ok: true, path: dest, system: target.system, folder: target.dir };
     } catch (err) {
-      errors.push(err.code === 'EBUSY' || (err.code === 'EPERM' && String(err.path || '').includes(BRIDGE_BUNDLE)) ? 'FL Studio has the Bridge open. Close FL Studio, then install again.' : `${target.dir}: ${err.code || err.message}`);
+      const busy = err.code === 'EBUSY' || (err.code === 'EPERM' && String(err.path || '').includes(BRIDGE_BUNDLE));
+      if (busy) return { ok: false, error: 'FL Studio has the Bridge open. Close FL Studio, then install again.' };
+      if (target.system && process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        // FL Studio only reliably finds VST3 plugins in Common Files\VST3, so ask for admin rights.
+        const r = await copyBundleElevated(src, target.dir);
+        if (r.ok) return { ok: true, path: r.dest, system: true, folder: target.dir };
+        errors.push(r.declined ? 'Windows asked for admin rights and the copy did not happen.' : `${target.dir}: copy failed`);
+        continue;
+      }
+      errors.push(`${target.dir}: ${err.code || err.message}`);
     }
   }
-  return { ok: false, error: `Couldn't copy the Bridge plugin. ${errors.join(' ')}` };
+  if (errors.length) return { ok: false, error: `Couldn't copy the Bridge plugin. ${errors.join(' ')}` };
+  return { ok: false, error: "Couldn't copy the Bridge plugin." };
 }
 
 function bridgeInstalled() {

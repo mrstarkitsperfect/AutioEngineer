@@ -103,9 +103,9 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 |---|---|
 | Plugins tab > **Test plugins** | A progress bar while each VST3 is loaded in its own sandbox. It can take a few minutes the first time. Afterwards plugins show **Works fully** or **Crashed in test**, with a reason. VST2, CLAP and FL stock plugins stay "Works (basic)" |
 | If a plugin pops up a license or sign-in window during the test | It is marked "Froze…". Open it once in FL, then click Test plugins again |
-| Mix tab > **Install the Bridge** | Says which folder it went to |
-| If it went to `...\AppData\Local\Programs\Common\VST3` | In FL: Options > Manage plugins > Plugin search paths, add that folder |
-| FL: Options > Manage plugins > **Find plugins** | "AutioEngineer Bridge" is listed under Effects |
+| Mix tab > **Install the Bridge** | Windows asks for admin rights (click Yes). It says it went to `C:\Program Files\Common Files\VST3` |
+| If you click No on the admin prompt | It goes to `...\AppData\Local\Programs\Common\VST3` instead, which FL 21 does not load VST3 plugins from. Click Reinstall and allow it |
+| FL: Options > Manage plugins > **Find plugins** | "AutioEngineer Bridge" is listed with status "ok" and the scan finishes (it must not hang on the Bridge) |
 | Name your vocal insert "Vocal", put AutioEngineer Bridge in one of its slots | The Bridge window says "Connected to the AutioEngineer app" with the insert name. The Mix tab shows "Vocal chain" with a green pill |
 | Mix tab > Add a plugin (e.g. an EQ) > **Add** | It appears in the chain in the app and in the Bridge window in FL. You hear it on the vocal |
 | **Open** | The plugin's own window opens on top of FL |

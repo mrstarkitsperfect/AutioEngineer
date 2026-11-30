@@ -402,7 +402,7 @@ function mixTab() {
       h('ol', { class: 'steps small' },
         h('li', {}, installed ? h('span', {}, 'Bridge installed in ', h('code', { style: 'user-select:text' }, info.folder), '. ') : 'Install the Bridge plugin. ',
           h('button', { class: 'btn sm', style: 'margin-left:4px', disabled: ui.bridgeBusy, onClick: runInstallBridge }, installed ? 'Reinstall' : 'Install the Bridge')),
-        installed && !info.system ? h('li', {}, 'FL needs to look in that folder once: Options > Manage plugins > Plugin search paths, click the folder icon and add the folder above.') : null,
+        installed && !info.system ? h('li', {}, 'This folder is only for other DAWs: FL Studio does not load VST3 plugins from it. Click Reinstall and allow the admin prompt so it goes into Common Files\\VST3.') : null,
         h('li', {}, 'In FL: Options > Manage plugins > Find plugins. "AutioEngineer Bridge" shows up under Effects.'),
         h('li', {}, 'Put "AutioEngineer Bridge" in a slot on your vocal insert in the mixer.'),
         h('li', {}, 'It connects by itself. Name the insert "Vocal" or "Lead Vox" so AutioEngineer picks it.')),
@@ -460,7 +460,7 @@ async function runInstallBridge() {
   try {
     const r = await ae.installBridge();
     ui.bridgeMsg = r.ok
-      ? `Installed in ${r.folder}. Now run "Find plugins" in FL.`
+      ? `Installed in ${r.folder}. Now run "Find plugins" in FL (Options > Manage plugins).`
       : r.error;
   } finally {
     ui.bridgeBusy = false;
