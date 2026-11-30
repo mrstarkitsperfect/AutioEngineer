@@ -60,7 +60,8 @@ export function installDevBridge() {
       return structuredClone(fakeScan);
     },
     lastScan: async () => null,
-    installFlScript: async () => ({ ok: true, path: 'Documents/Image-Line/FL Studio/Settings/Hardware/AutioEngineer' }),
+    installFlScript: async () => ({ ok: true, paths: ['C:/Users/Artist/OneDrive/Documents/Image-Line/FL Studio/Settings/Hardware/AutioEngineer'] }),
+    pickFlUserData: async () => ({ ok: false, canceled: true }),
     openFlScriptFolder: async () => {},
     setMode: (mode) => {
       document.documentElement.dataset.devMode = mode;

@@ -1,6 +1,5 @@
 # name=AutioEngineer
 # url=https://github.com/mrstarkitsperfect/autioengineer
-# supportedDevices=AutioEngineer
 """
 AutioEngineer bridge for FL Studio.
 

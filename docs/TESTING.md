@@ -24,7 +24,7 @@ npm start
 ## 2. One-time FL Studio setup
 
 1. **Create two MIDI ports.** Install the free [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html). In loopMIDI, type `AutioEngineer to FL` in the "New port-name" box and click **+**. Then do the same for `AutioEngineer from FL`. Leave loopMIDI running (it sits in the tray).
-2. **Install the FL script.** In the AutioEngineer setup screen, click **Install it for me**. It copies `device_AutioEngineer.py` into `Documents\Image-Line\FL Studio\Settings\Hardware\AutioEngineer\`. (By hand: copy the `fl-script\AutioEngineer` folder from the repo into `Documents\Image-Line\FL Studio\Settings\Hardware\`.)
+2. **Install the FL script.** In the AutioEngineer setup screen, click **Install it for me**. It copies `device_AutioEngineer.py` into `Image-Line\FL Studio\Settings\Hardware\AutioEngineer\` inside FL's user data folder. It checks both `Documents` and `OneDrive\Documents`. If your FL uses another folder (FL: **Options > File > User data folder**), click **Pick FL's folder** and choose that folder. FL only finds new scripts when it starts, so restart FL afterwards.
 3. **Turn it on in FL Studio.** Restart FL Studio. Open **Options > MIDI settings**.
    - In the **Input** list, click `AutioEngineer to FL`. Set **Controller type** to **AutioEngineer (user)**, click **Enable**, and set **Port** to **200**.
    - In the **Output** list, click `AutioEngineer from FL` and set its **Port** to **200** too.

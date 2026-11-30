@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('ae', {
   scanPlugins: () => ipcRenderer.invoke('plugins:scan'),
   lastScan: () => ipcRenderer.invoke('plugins:last'),
   installFlScript: () => ipcRenderer.invoke('fl:installScript'),
+  pickFlUserData: () => ipcRenderer.invoke('fl:pickUserData'),
   openFlScriptFolder: () => ipcRenderer.invoke('fl:openScriptFolder'),
   setMode: (mode) => ipcRenderer.send('win:mode', mode),
   moveBy: (dx, dy) => ipcRenderer.send('win:move', { dx, dy }),
