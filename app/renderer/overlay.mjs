@@ -1,0 +1,735 @@
+// AutioEngineer overlay: first-run setup, collapsed button, mini bar, side panel.
+import { DAWS } from '../src/core/daws.mjs';
+import { Session, STYLES } from '../src/core/session.mjs';
+import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/core/lyrics.mjs';
+import { FLStudioAdapter } from '../src/adapters/flstudio.mjs';
+import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
+import { FL_SUPPORTED } from '../src/core/versions.mjs';
+
+if (!window.ae) {
+  const { installDevBridge } = await import('./dev-bridge.mjs');
+  installDevBridge();
+}
+const ae = window.ae;
+
+// ---------------------------------------------------------------------------
+// tiny DOM helper
+// ---------------------------------------------------------------------------
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'html') el.innerHTML = v;
+    else if (k === 'value') el.value = v;
+    else if (k in el && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+const ICONS = {
+  collapse: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="5"/></svg>',
+  mini: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="6" width="12" height="4" rx="2"/></svg>',
+  expand: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="2" width="10" height="12" rx="2"/></svg>',
+  gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>',
+  mic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/></svg>',
+  booth: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="3" width="13" height="8.5" rx="1.5"/><path d="M5.5 14h5"/></svg>',
+};
+const icon = (name) => h('span', { html: ICONS[name] });
+
+// ---------------------------------------------------------------------------
+// app state
+// ---------------------------------------------------------------------------
+const ui = {
+  mode: 'setup',
+  tab: 'session',
+  setupStep: 'welcome',
+  detected: [],
+  scan: null,
+  scanProgress: null,
+  scanning: false,
+  pluginFilter: 'all',
+  pluginQuery: '',
+  lyricsEdit: false,
+  stamping: false,
+  stampIndex: 0,
+  installMsg: '',
+  ports: { toFl: false, fromFl: false },
+  boothOpen: false,
+};
+let settings;
+let appInfo;
+let session;
+let adapter;
+let snap;
+
+const root = document.getElementById('root');
+
+async function init() {
+  settings = await ae.getSettings();
+  appInfo = await ae.appInfo();
+  ui.scan = await ae.lastScan();
+  ui.detected = await ae.detectDaws();
+  ae.onMode((mode) => {
+    ui.mode = mode;
+    render(true);
+  });
+  ae.onHotkey(handleHotkey);
+  ae.onScanProgress((p) => {
+    ui.scanProgress = p;
+    render(true);
+  });
+  ae.onBoothReady(() => sendBooth());
+  ae.onBoothClosed(() => {
+    ui.boothOpen = false;
+    render(true);
+  });
+  if (settings.setupDone) {
+    await startSession();
+    ui.mode = 'collapsed';
+  } else {
+    // Pre-select installed DAWs so most people just confirm.
+    if (!settings.dawIds.length) settings.dawIds = ui.detected.map((d) => d.id);
+    ui.mode = 'setup';
+  }
+  ae.setMode(ui.mode);
+  render(true);
+  window.__aeReady = true;
+}
+
+async function save(patch) {
+  settings = await ae.setSettings(patch);
+  return settings;
+}
+
+// ---------------------------------------------------------------------------
+// DAW connection + session
+// ---------------------------------------------------------------------------
+async function makeAdapter() {
+  if (settings.simulator) return new SimulatorAdapter();
+  if (settings.activeDaw !== 'fl') return null; // Basic mode for other DAWs is next
+  let midiAccess = null;
+  try {
+    midiAccess = await navigator.requestMIDIAccess({ sysex: true });
+  } catch (err) {
+    console.warn('MIDI access refused', err);
+  }
+  return new FLStudioAdapter({ midiAccess, ports: settings.midiPorts });
+}
+
+async function startSession() {
+  if (adapter) adapter.stopAdapter?.();
+  adapter = await makeAdapter();
+  const saved = settings.session || {};
+  session = new Session({ adapter, options: settings.options, saved: { ...saved, lines: parseLyrics(settings.lyricsText) } });
+  if (adapter) {
+    adapter.on('ports', (p) => {
+      ui.ports = p;
+    });
+    adapter.start();
+    ui.ports = adapter.portStatus();
+  }
+  let lastSaved = '';
+  session.on((s) => {
+    snap = s;
+    render();
+    sendBooth();
+    const keep = JSON.stringify({ style: s.style, takes: s.takes, selectedLine: s.selectedLine, takeStartBar: s.takeStartBar, punch: s.punch });
+    if (keep !== lastSaved) {
+      lastSaved = keep;
+      save({ session: JSON.parse(keep) });
+    }
+  });
+  snap = session.snapshot();
+}
+
+function handleHotkey(action) {
+  if (action === 'toggle') {
+    setMode(ui.mode === 'panel' ? 'collapsed' : 'panel');
+    return;
+  }
+  if (!session) return;
+  if (action === 'go') {
+    if (snap.phase === 'recording' || snap.phase === 'rolling') session.stop();
+    else session.go();
+  }
+  if (action === 'redo') session.redo();
+  if (action === 'stop') session.stop();
+}
+
+function setMode(mode) {
+  ui.mode = mode;
+  ae.setMode(mode);
+  render(true);
+}
+
+let boothTimer = null;
+function sendBooth() {
+  if (!snap || boothTimer) return;
+  boothTimer = setTimeout(() => {
+    boothTimer = null;
+    ae.boothState({ ...snap, booth: settings.booth });
+  }, 50);
+}
+
+// ---------------------------------------------------------------------------
+// rendering: rebuild on structural changes, patch live numbers otherwise
+// ---------------------------------------------------------------------------
+let lastKey = '';
+function structureKey() {
+  if (!snap) return `${ui.mode}`;
+  const { daw, ...rest } = snap;
+  const dawKey = { ...daw, pos: undefined, bar: undefined };
+  const { scan, ...uiRest } = ui;
+  return JSON.stringify([uiRest, scan?.scannedAt, settings?.disabledPlugins, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+}
+
+function render(force = false) {
+  const key = structureKey();
+  if (!force && key === lastKey) {
+    patchLive();
+    return;
+  }
+  // Don't rebuild under the artist's cursor while they type.
+  const active = document.activeElement;
+  if (!force && active && (active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT' && active.type !== 'checkbox'))) {
+    patchLive();
+    return;
+  }
+  lastKey = key;
+  root.replaceChildren(view());
+  patchLive();
+}
+
+function patchLive() {
+  if (!snap) return;
+  for (const el of root.querySelectorAll('[data-live="bar"]')) el.textContent = `Bar ${snap.daw.bar ?? 1}`;
+  for (const el of root.querySelectorAll('[data-live="auto"]')) {
+    el.textContent = snap.autoAt ? `Next take in ${Math.max(0, Math.ceil((snap.autoAt - Date.now()) / 1000))}s` : '';
+  }
+}
+setInterval(() => snap?.autoAt && patchLive(), 250);
+
+function view() {
+  if (ui.mode === 'setup') return setupView();
+  if (ui.mode === 'collapsed') return orbView();
+  if (ui.mode === 'mini') return miniView();
+  return panelView();
+}
+
+// Drag the window by any element with this handler; a short press is a click.
+function draggable(onClick) {
+  return (e) => {
+    if (e.button !== 0) return;
+    let lastX = e.screenX;
+    let lastY = e.screenY;
+    let moved = 0;
+    const move = (ev) => {
+      const dx = ev.screenX - lastX;
+      const dy = ev.screenY - lastY;
+      lastX = ev.screenX;
+      lastY = ev.screenY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      if (moved > 4) ae.moveBy(dx, dy);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      if (moved > 4) ae.moved();
+      else if (onClick) onClick();
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// collapsed + mini
+// ---------------------------------------------------------------------------
+function orbView() {
+  const phase = snap?.phase || 'offline';
+  const label = phase === 'recording' ? 'REC' : 'AE';
+  return h('div', {
+    class: 'orb', 'data-phase': phase, title: snap?.status.title || 'AutioEngineer',
+    onMousedown: draggable(() => setMode('panel')),
+    onContextmenu: (e) => {
+      e.preventDefault();
+      setMode('mini');
+    },
+  }, label);
+}
+
+function miniView() {
+  const s = snap;
+  const takes = s ? s.takes.length : 0;
+  return h('div', { class: 'shell mini' },
+    h('div', { class: 'orb', 'data-phase': s?.phase || 'offline', style: 'position:static;width:40px;height:40px;font-size:12px;flex:none', onMousedown: draggable(() => setMode('collapsed')) }, s?.phase === 'recording' ? 'REC' : 'AE'),
+    h('div', { class: 'status drag', onMousedown: draggable() },
+      h('b', {}, s?.status.title || 'AutioEngineer'),
+      h('span', {}, `${STYLES[s?.style || 'one-take'].name} · ${takes} take${takes === 1 ? '' : 's'} · `, h('span', { 'data-live': 'bar' }))),
+    h('button', { class: 'icon-btn', title: 'Voice commands are coming in a later build', disabled: true }, icon('mic')),
+    goButton('go-mini'),
+    h('button', { class: 'icon-btn', title: 'Open panel', onClick: () => setMode('panel') }, icon('expand')));
+}
+
+function goButton(extra = '') {
+  const s = snap;
+  if (!s) return h('span');
+  if (s.phase === 'recording' || s.phase === 'rolling') return h('button', { class: `btn danger ${extra}`, onClick: () => session.stop() }, 'Stop');
+  if (s.phase === 'review') return h('button', { class: `btn primary ${extra}`, onClick: () => session.go(), title: 'Keep that take and go again' }, 'Go');
+  return h('button', { class: `btn primary ${extra}`, disabled: s.phase !== 'ready', onClick: () => session.go() }, 'Go');
+}
+
+// ---------------------------------------------------------------------------
+// panel
+// ---------------------------------------------------------------------------
+const TABS = [
+  ['session', 'Session'], ['takes', 'Takes'], ['lyrics', 'Lyrics'], ['plugins', 'Plugins'], ['mix', 'Mix'], ['master', 'Master'],
+];
+
+function panelView() {
+  const tab = ui.tab;
+  return h('div', { class: 'shell' },
+    h('div', { class: 'head drag', onMousedown: draggable() },
+      h('div', { class: 'brand' }, 'Autio', h('em', {}, 'Engineer')),
+      connectionPill(),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', title: 'Settings', onMousedown: (e) => e.stopPropagation(), onClick: () => { ui.tab = 'settings'; render(true); } }, icon('gear')),
+      h('button', { class: 'icon-btn', title: 'Mini bar', onMousedown: (e) => e.stopPropagation(), onClick: () => setMode('mini') }, icon('mini')),
+      h('button', { class: 'icon-btn', title: 'Collapse (Ctrl+Alt+A)', onMousedown: (e) => e.stopPropagation(), onClick: () => setMode('collapsed') }, icon('collapse'))),
+    h('div', { class: 'tabs' }, TABS.map(([id, name]) => h('button', { class: tab === id ? 'on' : '', onClick: () => { ui.tab = id; render(true); } }, name))),
+    h('div', { class: 'body' }, tabView(tab)));
+}
+
+function connectionPill() {
+  if (!snap) return h('span', { class: 'pill' }, 'Starting…');
+  if (settings.simulator) return h('span', { class: 'pill warn' }, h('span', { class: 'dot' }), 'Simulator');
+  if (!adapter) return h('span', { class: 'pill' }, 'Basic mode soon');
+  if (!snap.daw.connected) return h('span', { class: 'pill' }, h('span', { class: 'dot' }), 'Not connected');
+  const sup = snap.daw.support;
+  return h('span', { class: `pill ${sup?.status === 'supported' ? 'ok' : 'warn'}`, title: sup?.note || '' }, h('span', { class: 'dot' }), sup?.label || 'FL Studio');
+}
+
+function tabView(tab) {
+  if (!session) return h('div', { class: 'muted' }, 'Starting…');
+  switch (tab) {
+    case 'session': return sessionTab();
+    case 'takes': return takesTab();
+    case 'lyrics': return lyricsTab();
+    case 'plugins': return pluginsTab();
+    case 'mix': return laterTab('Mix', 'Vocal cleanup, tuning, your vocal chain, reverb and delay, balanced to the beat. Uses your own plugins through the Bridge plugin.');
+    case 'master': return laterTab('Master', 'Streaming-ready loudness for Spotify, Apple Music, YouTube or club, with true-peak safety and reference matching.');
+    case 'settings': return settingsTab();
+    default: return h('div');
+  }
+}
+
+function laterTab(name, what) {
+  return h('div', { class: 'card' }, h('h3', {}, name), h('p', { style: 'margin:0 0 8px' }, what), h('p', { class: 'muted small', style: 'margin:0' }, 'Coming in a later build, once recording is approved.'));
+}
+
+// ---- Session tab ----------------------------------------------------------
+function sessionTab() {
+  const s = snap;
+  const busy = s.phase === 'recording' || s.phase === 'rolling';
+  const out = [];
+  out.push(h('div', { class: 'status-card', 'data-phase': s.phase },
+    h('div', { class: 'title' }, s.status.title),
+    h('div', { class: 'detail' }, s.status.detail),
+    s.message ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn)' }, s.message) : null));
+
+  if (s.phase === 'offline' && !settings.simulator) {
+    out.push(h('div', { class: 'card' },
+      h('h3', {}, 'Connect FL Studio'),
+      portChecks(),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'btn sm', onClick: () => { ui.tab = 'settings'; render(true); } }, 'Setup steps'),
+        h('button', { class: 'btn sm ghost', onClick: () => adapter?.sayHello?.() }, 'Test connection'))));
+  }
+
+  // Recording Style
+  out.push(h('div', { class: 'card' },
+    h('h3', {}, 'Recording Style'),
+    h('div', { class: 'seg' }, Object.entries(STYLES).map(([id, st]) => h('button', { class: s.style === id ? 'on' : '', disabled: busy, onClick: () => session.setStyle(id) }, st.name))),
+    h('div', { class: 'small muted', style: 'margin-top:8px' }, STYLES[s.style].blurb),
+    s.style === 'one-take' ? oneTakeControls() : punchControls()));
+
+  // The big button
+  if (s.phase === 'review') {
+    out.push(h('div', { class: 'btn-row' },
+      h('button', { class: 'btn', onClick: () => session.keep() }, 'Keep'),
+      h('button', { class: 'btn', onClick: () => session.redo() }, 'Redo'),
+      h('button', { class: 'btn', onClick: () => session.double() }, 'Double')));
+    out.push(h('button', { class: 'btn primary big', onClick: () => session.go() }, 'GO AGAIN'));
+    out.push(h('div', { class: 'small muted', 'data-live': 'auto', style: 'text-align:center;min-height:16px' }));
+  } else if (busy) {
+    out.push(h('button', { class: 'btn danger big', onClick: () => session.stop() }, 'STOP'));
+  } else {
+    out.push(h('button', { class: 'btn primary big', disabled: s.phase !== 'ready', onClick: () => session.go() }, 'GO'));
+  }
+
+  out.push(h('div', { class: 'row small muted' },
+    h('span', { 'data-live': 'bar' }),
+    s.daw.tempo ? h('span', {}, `· ${s.daw.tempo} BPM`) : null,
+    h('span', {}, `· ${s.takes.length} take${s.takes.length === 1 ? '' : 's'}`),
+    h('div', { class: 'spacer' }),
+    h('button', { class: 'btn sm', onClick: () => { ae.openBooth(); ui.boothOpen = true; } }, icon('booth'), ' Booth view')));
+
+  if (settings.simulator && adapter instanceof SimulatorAdapter) {
+    out.push(h('div', { class: 'card' },
+      h('h3', {}, 'Simulator'),
+      h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Pretend to be FL Studio. Turn this off in Settings to use the real thing.'),
+      h('div', { class: 'row wrap' },
+        h('button', { class: 'btn sm', onClick: () => adapter.toggleArm() }, s.daw.armed.length ? 'Disarm track' : 'Arm a track'),
+        h('button', { class: 'btn sm', onClick: () => adapter.pressStop() }, 'Artist hits stop in FL'))));
+  }
+
+  out.push(h('div', { class: 'small faint' }, hotkeyLine()));
+  return out;
+}
+
+function hotkeyLine() {
+  const keys = Object.entries(appInfo?.hotkeys?.keys || {});
+  const mac = appInfo?.platform === 'darwin';
+  return keys.map(([k, a]) => `${k.replace('CommandOrControl', mac ? 'Cmd' : 'Ctrl')} ${a}`).join(' · ');
+}
+
+function numInput(value, onChange, { min = 1, step = 1, width = 64 } = {}) {
+  return h('input', { type: 'number', value: String(value), min: String(min), step: String(step), style: `width:${width}px`, onChange: (e) => onChange(Number(e.target.value)) });
+}
+
+function oneTakeControls() {
+  const s = snap;
+  return h('div', { class: 'row wrap', style: 'margin-top:10px' },
+    h('span', { class: 'muted small' }, 'Start at bar'),
+    numInput(s.takeStartBar, (v) => session.setTakeStartBar(v)),
+    h('button', { class: 'btn sm', onClick: () => session.usePlayheadForStart() }, 'Use playhead'),
+    h('span', { class: 'small faint' }, 'Records until you stop.'));
+}
+
+function punchControls() {
+  const s = snap;
+  const line = s.selectedLine !== null ? s.lines[s.selectedLine] : null;
+  return h('div', { style: 'margin-top:10px;display:flex;flex-direction:column;gap:8px' },
+    line && line.kind === 'line' ? h('div', { class: 'small' }, 'Line: ', h('b', {}, `"${line.text}"`)) : h('div', { class: 'small faint' }, 'Tip: tap a line in Lyrics to punch that line.'),
+    h('div', { class: 'row wrap' },
+      h('span', { class: 'muted small' }, 'Bars'),
+      numInput(s.punch.inBar, (v) => session.setPunch(v, Math.max(v + 1, s.punch.outBar))),
+      h('span', { class: 'muted small' }, 'to'),
+      numInput(s.punch.outBar, (v) => session.setPunch(s.punch.inBar, v)),
+      h('span', { class: 'muted small' }, 'Pre-roll'),
+      numInput(s.options.preRollBars, (v) => setOption('preRollBars', Math.max(0, v)), { min: 0, width: 52 }),
+      h('span', { class: 'small faint' }, 'bar(s)')));
+}
+
+async function setOption(key, value) {
+  const options = { ...settings.options, [key]: value };
+  await save({ options });
+  session.setOptions(options);
+}
+
+function portChecks() {
+  const p = ui.ports;
+  return h('div', { style: 'display:flex;flex-direction:column;gap:4px' },
+    h('div', { class: `check ${p.toFl ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `MIDI port "${settings.midiPorts.toFl}" ${p.toFl ? 'found' : 'not found'}`),
+    h('div', { class: `check ${p.fromFl ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `MIDI port "${settings.midiPorts.fromFl}" ${p.fromFl ? 'found' : 'not found'}`),
+    h('div', { class: `check ${snap?.daw.connected ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), snap?.daw.connected ? `Connected: ${snap.daw.version || 'FL Studio'}` : 'FL Studio script not answering yet'));
+}
+
+// ---- Takes tab --------------------------------------------------------------
+function takesTab() {
+  const s = snap;
+  if (!s.takes.length) return h('div', { class: 'card muted' }, 'No takes yet. Every take is kept and labeled here, and marked in FL Studio\'s playlist as "AE T1", "AE T2" and so on.');
+  const pill = { new: ['pill', 'New'], kept: ['pill ok', 'Kept'], redo: ['pill warn', 'Redo'] };
+  return [
+    h('div', { class: 'small muted' }, 'Nothing is ever deleted. "Redo" just flags a take; the audio stays in FL Studio.'),
+    h('div', { class: 'list' }, [...s.takes].reverse().map((t) => h('div', { class: 'item' },
+      h('div', { class: 'main' },
+        h('div', { class: 'name' }, t.label),
+        h('div', { class: 'sub' }, `${t.tracks || ''}${t.double ? ' · double' : ''}${t.reason === 'end' ? ' · reached punch-out' : ''}`)),
+      h('span', { class: pill[t.status]?.[0] || 'pill' }, pill[t.status]?.[1] || t.status),
+      h('select', { class: 'small', style: 'padding:2px 4px', onChange: (e) => session.mark(t.id, e.target.value) },
+        ['new', 'kept', 'redo'].map((v) => h('option', { value: v, selected: t.status === v }, pill[v][1])))))),
+    h('div', { class: 'card small muted' }, 'Suggested comps (best line from each take, judged on pitch, timing, noise and energy) need to hear the audio, so they arrive with the Bridge plugin.'),
+  ];
+}
+
+// ---- Lyrics tab -------------------------------------------------------------
+function lyricsTab() {
+  const s = snap;
+  if (ui.lyricsEdit || !s.lines.length) {
+    const ta = h('textarea', { class: 'lyrics', placeholder: '[Verse 1]\n@9 First line of the verse\nSecond line (adlib)\nThird line [double]\n\n[Hook]\n@17 The hook goes here', value: settings.lyricsText || '' });
+    return [
+      h('div', { class: 'small muted' }, 'Paste or type lyrics. ', h('code', {}, '[Hook]'), ' starts a section, ', h('code', {}, '@9'), ' sets the bar, ', h('code', {}, '(adlib)'), ' and ', h('code', {}, '[double]'), ' tag a line.'),
+      ta,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onClick: async () => {
+          await save({ lyricsText: ta.value });
+          session.setLines(parseLyrics(ta.value));
+          ui.lyricsEdit = false;
+          render(true);
+        } }, 'Save lyrics'),
+        s.lines.length ? h('button', { class: 'btn ghost', onClick: () => { ui.lyricsEdit = false; render(true); } }, 'Cancel') : null),
+    ];
+  }
+  const tags = tagSummary(s.lines);
+  const stampLine = ui.stamping ? s.lines[ui.stampIndex] : null;
+  return [
+    h('div', { class: 'row' },
+      h('button', { class: 'btn sm', onClick: () => { ui.lyricsEdit = true; render(true); } }, 'Edit'),
+      h('button', { class: `btn sm ${ui.stamping ? 'primary' : ''}`, title: 'Play the beat and tap as each line starts', onClick: () => {
+        ui.stamping = !ui.stamping;
+        ui.stampIndex = nextLineIndex(s.lines, -1);
+        render(true);
+      } }, ui.stamping ? 'Done syncing' : 'Sync bars'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'btn sm', onClick: () => { ae.openBooth(); ui.boothOpen = true; } }, icon('booth'), ' Booth')),
+    ui.stamping ? h('div', { class: 'card' },
+      h('div', { class: 'small muted' }, 'Play the beat in FL Studio. Tap when each line starts.'),
+      stampLine ? h('button', { class: 'btn primary big', style: 'margin-top:8px;font-size:15px', onClick: () => {
+        session.setLineBar(ui.stampIndex, snap.daw.bar || 1);
+        ui.stampIndex = nextLineIndex(snap.lines, ui.stampIndex);
+        if (ui.stampIndex < 0) ui.stamping = false;
+        persistLyrics();
+        render(true);
+      } }, `Tap: "${stampLine.text.slice(0, 26)}"`) : h('div', {}, 'All lines synced.')) : null,
+    tags.adlib || tags.double ? h('div', { class: 'small muted' }, `${tags.adlib} ad-lib and ${tags.double} double line(s) tagged. FL Studio can't create tracks from a script, so arm your ad-lib or double insert before you punch those.`) : null,
+    h('div', { class: 'list' }, s.lines.map((l, i) => {
+      if (l.kind === 'section') return h('div', { class: 'item lyric section' }, l.text);
+      return h('div', { class: `item lyric ${s.selectedLine === i ? 'sel' : ''}`, onClick: () => session.selectLine(i), title: 'Tap to punch this line' },
+        h('input', { class: 'barbox', type: 'number', min: '1', placeholder: 'bar', value: l.bar ? String(l.bar) : '', onClick: (e) => e.stopPropagation(), onChange: (e) => { session.setLineBar(i, Number(e.target.value) || null); persistLyrics(); } }),
+        h('div', { class: 'main' }, h('span', {}, l.text), (l.tags || []).map((t) => h('span', { class: 'tag' }, t === 'adlib' ? 'ad-lib' : t))),
+        h('button', { class: 'btn sm ghost', title: 'Set this line to the playhead bar', onClick: (e) => { e.stopPropagation(); session.setLineBar(i, snap.daw.bar || 1); persistLyrics(); } }, 'Here'));
+    })),
+  ];
+}
+
+function persistLyrics() {
+  const text = serializeLyrics(session.lines);
+  save({ lyricsText: text });
+}
+
+// ---- Plugins tab ------------------------------------------------------------
+async function runScan() {
+  ui.scanning = true;
+  ui.scanProgress = { step: 0, steps: 1, label: 'Starting scan…' };
+  render(true);
+  try {
+    ui.scan = await ae.scanPlugins();
+  } finally {
+    ui.scanning = false;
+    ui.scanProgress = null;
+    render(true);
+  }
+}
+
+function pluginsTab() {
+  const scan = ui.scan;
+  const out = [];
+  out.push(h('div', { class: 'row' },
+    h('button', { class: 'btn primary sm', disabled: ui.scanning, onClick: runScan }, ui.scanning ? 'Scanning…' : scan ? 'Rescan' : 'Scan plugins'),
+    scan ? h('span', { class: 'small muted' }, `Last scan ${new Date(scan.scannedAt).toLocaleString()}`) : null));
+  if (ui.scanProgress) {
+    const p = ui.scanProgress;
+    out.push(h('div', {}, h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((p.step / p.steps) * 100)}%` })), h('div', { class: 'small faint', style: 'margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.label)));
+  }
+  if (!scan) {
+    out.push(h('div', { class: 'card muted' }, 'Scans your VST3, VST2, CLAP and AAX folders plus FL Studio\'s own plugin list, then tells you what AutioEngineer can use.'));
+    return out;
+  }
+  const labels = { all: 'All', 'works-full': 'Works fully', 'works-basic': 'Works (basic)', 'not-supported': 'Not supported', crashed: 'Crashed in test' };
+  out.push(h('div', { class: 'row wrap' }, Object.entries(labels).map(([id, name]) => {
+    const n = id === 'all' ? scan.plugins.length : scan.counts[id] || 0;
+    return h('button', { class: `pill ${id === 'all' ? '' : `st-${id}`}`, style: `border:1px solid ${ui.pluginFilter === id ? 'var(--text)' : 'transparent'};cursor:pointer`, onClick: () => { ui.pluginFilter = id; render(true); } }, `${name} ${n}`);
+  })));
+  if (!scan.flDatabaseFound) out.push(h('div', { class: 'small', style: 'color:var(--warn)' }, 'FL Studio\'s plugin list was not found. In FL, open Options > Manage plugins and run "Find plugins", then rescan here.'));
+  out.push(h('input', { type: 'search', placeholder: 'Search plugins', value: ui.pluginQuery, onInput: (e) => { ui.pluginQuery = e.target.value; renderPluginList(); } }));
+  const listEl = h('div', { class: 'list', id: 'plugin-list' });
+  out.push(listEl);
+  if (scan.libraries?.length) out.push(h('div', { class: 'card small' }, h('h3', {}, 'Libraries found'), scan.libraries.map((l) => h('div', { class: 'muted' }, l.name))));
+  out.push(h('div', { class: 'small faint' }, '"Use" off hides a plugin from AutioEngineer so it never picks it. It doesn\'t change FL Studio.'));
+  queueMicrotask(renderPluginList);
+  return out;
+}
+
+function renderPluginList() {
+  const el = document.getElementById('plugin-list');
+  if (!el || !ui.scan) return;
+  const q = ui.pluginQuery.toLowerCase();
+  const disabled = new Set(settings.disabledPlugins);
+  const rows = ui.scan.plugins.filter((p) => (ui.pluginFilter === 'all' || p.status === ui.pluginFilter) && (!q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)));
+  const shown = rows.slice(0, 300);
+  el.replaceChildren(...shown.map((p) => {
+    const off = disabled.has(p.id);
+    return h('div', { class: `item ${off ? 'off' : ''}` },
+      h('div', { class: 'main' },
+        h('div', { class: 'name', title: p.path || '' }, p.name, h('span', { class: 'tag' }, (p.format || '').toUpperCase())),
+        h('div', { class: 'sub' }, p.category),
+        h('div', { class: 'sub', style: 'margin-top:3px' }, h('span', { class: `pill st-${p.status}`, style: 'font-size:11px;padding:1px 7px;margin-right:6px' }, ({ 'works-full': 'Works fully', 'works-basic': 'Works (basic)', 'not-supported': 'Not supported', crashed: 'Crashed in test' })[p.status]), p.reason)),
+      h('label', { class: 'switch', title: off ? 'Hidden from AutioEngineer' : 'AutioEngineer may use this' },
+        h('input', { type: 'checkbox', checked: !off, onChange: async (e) => {
+          const set = new Set(settings.disabledPlugins);
+          if (e.target.checked) set.delete(p.id);
+          else set.add(p.id);
+          await save({ disabledPlugins: [...set] });
+          renderPluginList();
+        } }),
+        h('span')));
+  }), rows.length > shown.length ? h('div', { class: 'small faint' }, `${rows.length - shown.length} more. Search to narrow it down.`) : '');
+}
+
+// ---- Settings tab -----------------------------------------------------------
+function settingsTab() {
+  const o = settings.options;
+  const daw = DAWS.find((d) => d.id === settings.activeDaw);
+  return [
+    h('div', { class: 'card' },
+      h('h3', {}, 'DAW'),
+      h('div', { class: 'row' }, h('b', {}, daw ? daw.name : 'None'), h('div', { class: 'spacer' }),
+        h('button', { class: 'btn sm', onClick: () => { ui.setupStep = 'daw'; setMode('setup'); } }, 'Change DAW')),
+      settings.dawIds.length > 1 ? h('div', { class: 'row wrap', style: 'margin-top:8px' }, h('span', { class: 'small muted' }, 'Switch:'),
+        settings.dawIds.map((id) => h('button', { class: `btn sm ${id === settings.activeDaw ? 'primary' : ''}`, onClick: async () => { await save({ activeDaw: id }); await startSession(); render(true); } }, DAWS.find((d) => d.id === id)?.name || id))) : null,
+      h('div', { class: 'small muted', style: 'margin-top:8px' }, `Supported FL Studio versions: ${FL_SUPPORTED.map((v) => v.label.replace('FL Studio ', '')).reverse().join(', ')}.`)),
+    settings.activeDaw === 'fl' && !settings.simulator ? h('div', { class: 'card' }, h('h3', {}, 'FL Studio connection'), portChecks(), flSetupSteps(true)) : null,
+    h('div', { class: 'card' },
+      h('h3', {}, 'Recording'),
+      h('div', { class: 'kv' },
+        h('label', {}, 'Pre-roll bars'), numInput(o.preRollBars, (v) => setOption('preRollBars', Math.max(0, v)), { min: 0 }),
+        h('label', {}, 'Beats per bar'), numInput(o.beatsPerBar, (v) => setOption('beatsPerBar', Math.max(1, v))),
+        h('label', {}, 'Punch method'), h('select', { onChange: (e) => setOption('punchMethod', e.target.value) },
+          h('option', { value: 'dropin', selected: o.punchMethod === 'dropin' }, 'Drop in on the line'),
+          h('option', { value: 'preroll', selected: o.punchMethod === 'preroll' }, 'Record the pre-roll too')),
+        h('label', {}, 'Default line length'), numInput(o.defaultLineBars, (v) => setOption('defaultLineBars', Math.max(1, v))),
+        h('label', {}, 'Auto-continue'), h('div', { class: 'row' }, numInput(o.autoContinueSec, (v) => setOption('autoContinueSec', Math.max(0, v)), { min: 0 }), h('span', { class: 'small muted' }, 'seconds (0 = wait for me)')))),
+    h('div', { class: 'card' },
+      h('h3', {}, 'Booth view'),
+      h('div', { class: 'kv' },
+        h('label', {}, 'Seconds per line'), numInput(settings.booth.secondsPerLine, async (v) => { await save({ booth: { ...settings.booth, secondsPerLine: Math.max(1, v) } }); sendBooth(); }),
+        h('label', {}, 'Text size'), numInput(settings.booth.fontScale, async (v) => { await save({ booth: { ...settings.booth, fontScale: Math.min(3, Math.max(0.5, v)) } }); sendBooth(); }, { min: 0.5, step: 0.1 })),
+      h('div', { class: 'small faint', style: 'margin-top:6px' }, 'The booth follows bar numbers on your lyric lines. Lines without bars scroll on a timer while recording.')),
+    h('div', { class: 'card' },
+      h('h3', {}, 'Simulator'),
+      h('div', { class: 'row' }, h('span', { class: 'small' }, 'Try AutioEngineer without FL Studio'), h('div', { class: 'spacer' }),
+        h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: settings.simulator, onChange: async (e) => { await save({ simulator: e.target.checked }); await startSession(); render(true); } }), h('span')))),
+    h('div', { class: 'card small muted' }, h('h3', {}, 'Hotkeys'), hotkeyLine(), appInfo?.hotkeys?.failed?.length ? h('div', { style: 'color:var(--warn)' }, `Could not register: ${appInfo.hotkeys.failed.join(', ')} (another app uses them).`) : null),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn sm ghost', onClick: async () => { await save({ setupDone: false }); ui.setupStep = 'welcome'; setMode('setup'); } }, 'Run first-time setup again'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'btn sm', onClick: () => ae.quit() }, 'Quit AutioEngineer')),
+    h('div', { class: 'small faint' }, `AutioEngineer ${appInfo?.version || ''} prototype`),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// first-run setup
+// ---------------------------------------------------------------------------
+function setupView() {
+  const step = ui.setupStep;
+  let body;
+  let footer;
+  if (step === 'welcome') {
+    body = [
+      h('div', { class: 'brand', style: 'font-size:15px' }, 'Autio', h('em', {}, 'Engineer')),
+      h('h1', {}, "Let's set up your studio."),
+      h('p', { class: 'muted' }, 'AutioEngineer sits on top of your DAW and runs the session with you: it arms, rolls back, punches in and keeps every take, at your pace.'),
+      h('p', { class: 'muted' }, 'Setup takes about 3 minutes. Your DAW always does the recording, so nothing is lost if AutioEngineer closes.'),
+    ];
+    footer = [h('div', { class: 'spacer' }), h('button', { class: 'btn primary', onClick: () => { ui.setupStep = 'daw'; render(true); } }, 'Get started')];
+  } else if (step === 'daw') {
+    const detected = new Set(ui.detected.map((d) => d.id));
+    const chosen = new Set(settings.dawIds);
+    body = [
+      h('h1', {}, 'Which DAW do you use?'),
+      h('p', { class: 'muted' }, detected.size ? 'We found these on your computer and picked them for you. Pick as many as you use; you can change this later in Settings.' : 'Pick the DAWs you use. You can change this later in Settings.'),
+      h('div', { class: 'daw-grid' }, DAWS.filter((d) => !d.mac || appInfo.platform === 'darwin' || d.id === 'logic').map((d) => h('button', {
+        class: `daw ${chosen.has(d.id) ? 'on' : ''}`,
+        onClick: async () => {
+          if (chosen.has(d.id)) chosen.delete(d.id);
+          else chosen.add(d.id);
+          await save({ dawIds: [...chosen] });
+          render(true);
+        },
+      },
+      h('div', { class: 'logo', style: `background:${d.color}` }, d.short),
+      h('div', {}, h('div', { class: 'nm' }, d.name), h('div', { class: 'lv' }, d.level === 'full' ? 'Full control' : d.id === 'logic' ? 'Full control next' : 'Basic mode, coming soon')),
+      detected.has(d.id) ? h('span', { class: 'badge' }, 'Installed') : null))),
+    ];
+    const first = settings.dawIds[0];
+    footer = [
+      h('button', { class: 'btn ghost', onClick: () => { ui.setupStep = 'welcome'; render(true); } }, 'Back'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'btn primary', disabled: !first, onClick: async () => {
+        const active = settings.dawIds.includes('fl') ? 'fl' : first;
+        await save({ activeDaw: active });
+        ui.setupStep = 'connect';
+        if (!ui.scan && !ui.scanning) runScan(); // runs in the background
+        render(true);
+      } }, 'Continue'),
+    ];
+  } else if (step === 'connect') {
+    const isFl = settings.activeDaw === 'fl';
+    body = isFl ? [
+      h('h1', {}, 'Connect FL Studio'),
+      h('p', { class: 'muted' }, 'One-time setup. AutioEngineer talks to FL Studio through two virtual MIDI ports and a small script.'),
+      flSetupSteps(false),
+      h('div', { class: 'card' }, h('h3', {}, 'Connection'), portChecks(),
+        h('div', { class: 'row', style: 'margin-top:10px' },
+          h('button', { class: 'btn sm', onClick: async () => { if (!session) await startSession(); adapter?.bindPorts?.(); adapter?.sayHello?.(); setTimeout(() => render(true), 600); render(true); } }, 'Test connection'),
+          h('button', { class: 'btn sm ghost', onClick: async () => { await save({ simulator: true }); await startSession(); render(true); } }, 'Skip: use the simulator'))),
+      scanStatus(),
+    ] : [
+      h('h1', {}, `${DAWS.find((d) => d.id === settings.activeDaw)?.name}: Basic mode is next`),
+      h('p', { class: 'muted' }, 'This prototype controls FL Studio. Basic mode (Mackie Control plus the Bridge plugin) for every other DAW comes in a later build, and Logic Pro gets full control right after FL Studio.'),
+      h('p', { class: 'muted' }, 'You can still look around with the simulator.'),
+      scanStatus(),
+    ];
+    footer = [
+      h('button', { class: 'btn ghost', onClick: () => { ui.setupStep = 'daw'; render(true); } }, 'Back'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'btn primary', onClick: async () => {
+        if (!isFl) await save({ simulator: true });
+        await save({ setupDone: true });
+        if (!session || !isFl) await startSession();
+        ui.setupStep = 'welcome';
+        ui.tab = 'session';
+        setMode('panel');
+      } }, snap?.daw.connected || !isFl || settings.simulator ? 'Done' : 'Finish later'),
+    ];
+  }
+  return h('div', { class: 'shell setup' },
+    h('div', { class: 'drag', style: 'height:14px', onMousedown: draggable() }),
+    h('div', { class: 'body' }, body),
+    h('div', { class: 'footer' }, footer));
+}
+
+function scanStatus() {
+  if (ui.scanning && ui.scanProgress) {
+    const p = ui.scanProgress;
+    return h('div', { class: 'small muted' }, 'Plugin scan running in the background…', h('div', { class: 'progress', style: 'margin-top:6px' }, h('div', { style: `width:${Math.round((p.step / p.steps) * 100)}%` })));
+  }
+  if (ui.scan) return h('div', { class: 'small muted' }, `Plugin scan done: ${ui.scan.plugins.length} plugins found. See the Plugins tab.`);
+  return null;
+}
+
+function flSetupSteps(compact) {
+  const mac = appInfo?.platform === 'darwin';
+  const p = settings.midiPorts;
+  return h('ol', { class: 'steps small', style: compact ? 'margin-top:10px' : '' },
+    mac
+      ? h('li', {}, h('b', {}, 'Create two MIDI ports. '), 'Open Audio MIDI Setup > Window > Show MIDI Studio > IAC Driver. Tick "Device is online" and add two ports named ', h('code', {}, p.toFl), ' and ', h('code', {}, p.fromFl), '.')
+      : h('li', {}, h('b', {}, 'Create two MIDI ports. '), 'Install the free ', h('a', { href: 'https://www.tobias-erichsen.de/software/loopmidi.html', target: '_blank' }, 'loopMIDI'), ', then add two ports named ', h('code', {}, p.toFl), ' and ', h('code', {}, p.fromFl), '.'),
+    h('li', {}, h('b', {}, 'Install the FL script. '),
+      h('button', { class: 'btn sm', style: 'margin:4px 0', onClick: async () => { const r = await ae.installFlScript(); ui.installMsg = r.ok ? `Installed to ${r.path}` : r.error; render(true); } }, 'Install it for me'),
+      ui.installMsg ? h('div', { class: 'faint' }, ui.installMsg) : null),
+    h('li', {}, h('b', {}, 'Turn it on in FL Studio. '), 'Restart FL Studio, then open Options > MIDI settings. Under Input, pick ', h('code', {}, p.toFl), ', set Controller type to ', h('b', {}, 'AutioEngineer'), ', click Enable, and give it port number 200. Under Output, pick ', h('code', {}, p.fromFl), ' and give it the same port number, 200.'),
+    h('li', {}, h('b', {}, 'Test it. '), 'Click Test connection. All three checks turn green.'));
+}
+
+init();

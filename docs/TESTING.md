@@ -1,0 +1,97 @@
+# Testing build 0.1 in FL Studio
+
+This build covers: first-run DAW picker, the overlay (button, mini bar, panel), plugin scan with statuses and the "Use" toggle, arm-to-record, One Take It, Punch-In, take labels, and the lyrics teleprompter with a booth view.
+
+It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (the three versions we support). If you have more than one installed, repeat part 4 in each.
+
+## 1. Get the app
+
+Pick one.
+
+**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.1.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
+
+**B. Run from the code.** Install [Node.js 22 LTS](https://nodejs.org), then in a terminal:
+
+```
+git clone https://github.com/mrstarkitsperfect/autioengineer
+cd autioengineer
+git checkout claude/project-thread-fh7dv6
+cd app
+npm install
+npm start
+```
+
+## 2. One-time FL Studio setup
+
+1. **Create two MIDI ports.** Install the free [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html). In loopMIDI, type `AutioEngineer to FL` in the "New port-name" box and click **+**. Then do the same for `AutioEngineer from FL`. Leave loopMIDI running (it sits in the tray).
+2. **Install the FL script.** In the AutioEngineer setup screen, click **Install it for me**. It copies `device_AutioEngineer.py` into `Documents\Image-Line\FL Studio\Settings\Hardware\AutioEngineer\`. (By hand: copy the `fl-script\AutioEngineer` folder from the repo into `Documents\Image-Line\FL Studio\Settings\Hardware\`.)
+3. **Turn it on in FL Studio.** Restart FL Studio. Open **Options > MIDI settings**.
+   - In the **Input** list, click `AutioEngineer to FL`. Set **Controller type** to **AutioEngineer (user)**, click **Enable**, and set **Port** to **200**.
+   - In the **Output** list, click `AutioEngineer from FL` and set its **Port** to **200** too.
+4. **Stop FL's record dialog from popping up.** In FL, click the record button once. In the "What would you like to record?" box, choose **Audio, into the playlist as an audio clip** and untick the box that shows the dialog every time. Turn record back off.
+5. In AutioEngineer, click **Test connection**. All three checks should turn green, and the top of the panel shows your FL version in a green pill.
+
+## 3. First run and overlay
+
+| Step | Expected |
+|---|---|
+| Open the app for the first time | "Let's set up your studio." |
+| Click **Get started** | Logo grid. FL Studio is pre-selected with an "Installed" tag |
+| Click Ableton (or any other) too, then **Continue** | You can pick several. FL becomes the active DAW |
+| Watch the bottom of the connect screen | "Plugin scan running in the background…", then "Plugin scan done: N plugins found" |
+| Click **Done** | Setup closes into the side panel |
+| Click the circle icon (top right) | Collapses to a small round button. Drag it anywhere; click it to reopen |
+| Right-click the round button | Mini bar with status, style, take count, Go |
+| Press **Ctrl+Alt+A** | Panel opens and closes from anywhere, even with FL in front |
+| Settings (gear) > **Change DAW** | Back to the logo grid. Your choice is kept |
+
+## 4. Recording in FL Studio
+
+Open a beat (or any project). In FL's mixer, pick an insert, set its input to your mic, and click the insert's record arm button.
+
+| Step | Expected |
+|---|---|
+| No insert armed | Panel says "Arm a track to start". Go is greyed out |
+| Arm an insert | Within a second: "Ready when you are" with the insert's name. The round button glows green |
+| Disarm it | Goes back to "Arm a track to start" |
+| **One Take It**: set "Start at bar" to 1, press **Go** | FL switches to song mode, jumps to bar 1, turns record on and plays. A marker "AE T1" appears in the playlist. The round button pulses red |
+| Sing, then press Stop in FL (or **Stop** in the panel, or **Ctrl+Alt+S**) | FL stops and record turns off. Panel says "How was that?". It does **not** start again by itself |
+| Click **Redo** | Take 1 is flagged Redo in the Takes tab, the audio stays in FL. Back to "Ready when you are" |
+| **Punch-In**: set bars 9 to 11, pre-roll 1, press **Go** | FL jumps to bar 8 and plays (pre-roll, not recording), switches record on at bar 9, and stops at bar 11 |
+| Check the playlist | A new audio clip that starts at bar 9 and ends near bar 11 |
+| Press **Ctrl+Alt+G** in review | Keeps the take and goes again |
+| Settings > Auto-continue = 5 | After a take, it counts down 5 seconds and goes again. Any button cancels it |
+
+**If the punch clip starts at bar 8 instead of 9, or nothing is recorded at bar 9:** go to Settings > Punch method and choose **Record the pre-roll too**, then try again. Tell me which one worked; it tells me how your FL version handles switching record on mid-playback.
+
+## 5. Lyrics and booth view
+
+| Step | Expected |
+|---|---|
+| Lyrics tab: paste a few lines, add `@9` before a line, `(adlib)` or `[double]` after one, Save | Lines show with bar boxes and ad-lib/double tags |
+| Click a line | Switches to Punch-In with that line's bars |
+| Punch it, then **Keep** | The next line is selected, but nothing starts until you press Go |
+| **Sync bars**: play the beat in FL and tap as each line starts | Each line gets the bar it started on |
+| **Booth view** | A big black lyrics window. On a second monitor it opens full screen. Current line is big and white; the light goes red while recording |
+
+## 6. Plugins
+
+| Step | Expected |
+|---|---|
+| Plugins tab > **Rescan** | Your VST3, VST2, CLAP and AAX plugins plus FL's stock plugins, each with a status and a reason |
+| Click the status filters | List narrows |
+| Turn off "Use" on a plugin | It greys out and stays off after restarting the app. FL itself is unchanged |
+
+Nothing shows "Works fully" or "Crashed in test" yet. Both need the Bridge plugin and its sandbox test-load, which come in a later build.
+
+## 7. What to send back
+
+- Your FL Studio version (it's in the green pill at the top of the panel).
+- Which steps didn't match "Expected", and what you saw instead. A screenshot helps.
+- Which punch method worked (part 4).
+- Plugin counts per status, and any plugin whose status looks wrong.
+- Anything that felt slow, confusing or in the way while recording.
+
+## No FL Studio handy?
+
+Settings > **Simulator** turns on a pretend FL Studio. The Session tab gets buttons to arm a track and to "hit stop in FL", so you can try the whole flow.
