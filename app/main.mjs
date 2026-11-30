@@ -261,22 +261,35 @@ function copyBundle(src, dir) {
 }
 
 // Windows: Common Files\VST3 needs admin rights. Ask once (UAC prompt) and copy with robocopy.
+// Resolves { ok, dest } or { ok: false, declined } (declined: the admin prompt was refused).
 function copyBundleElevated(src, dir) {
   const dest = path.join(dir, BRIDGE_BUNDLE);
   const q = (s) => `'"${s.replace(/'/g, "''")}"'`;
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    `$p = Start-Process -FilePath robocopy.exe -ArgumentList @(${q(src)}, ${q(dest)}, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS') -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
+    `try { $p = Start-Process -FilePath robocopy.exe -ArgumentList @(${q(src)}, ${q(dest)}, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS') -Verb RunAs -WindowStyle Hidden -Wait -PassThru } catch { exit 99 }`,
     'exit $p.ExitCode',
   ].join('; ');
   return new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (err) => {
-      // robocopy: exit codes below 8 mean success. A declined UAC prompt makes Start-Process throw.
-      const code = err ? (typeof err.code === 'number' ? err.code : 99) : 0;
-      const binary = path.join(dest, 'Contents', 'x86_64-win', BRIDGE_BUNDLE);
-      resolve(code < 8 && fs.existsSync(binary) ? { ok: true, dest } : { ok: false, declined: code >= 8 });
+      // 99: the admin prompt was refused. robocopy: exit codes below 8 mean the copy worked.
+      const code = err ? (typeof err.code === 'number' ? err.code : 98) : 0;
+      if (code === 99) return resolve({ ok: false, declined: true });
+      resolve(code < 8 && sameBinary(src, dest) ? { ok: true, dest } : { ok: false, declined: false });
     });
   });
+}
+
+// True when the installed Bridge is the one this app ships (so a failed copy can't pass as new).
+function sameBinary(srcBundle, destBundle) {
+  const rel = path.join('Contents', 'x86_64-win', BRIDGE_BUNDLE);
+  try {
+    const a = fs.statSync(path.join(srcBundle, rel));
+    const b = fs.statSync(path.join(destBundle, rel));
+    return a.size === b.size && Math.abs(a.mtimeMs - b.mtimeMs) < 2000;
+  } catch {
+    return false;
+  }
 }
 
 async function installBridge() {
@@ -288,20 +301,22 @@ async function installBridge() {
       const dest = copyBundle(src, target.dir);
       return { ok: true, path: dest, system: target.system, folder: target.dir };
     } catch (err) {
-      const busy = err.code === 'EBUSY' || (err.code === 'EPERM' && String(err.path || '').includes(BRIDGE_BUNDLE));
-      if (busy) return { ok: false, error: 'FL Studio has the Bridge open. Close FL Studio, then install again.' };
+      // In Program Files, EPERM/EACCES means "needs admin". It also hits an existing Bridge
+      // folder there, so try the elevated copy before blaming a DAW for holding the file.
       if (target.system && process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES')) {
         // FL Studio only reliably finds VST3 plugins in Common Files\VST3, so ask for admin rights.
         const r = await copyBundleElevated(src, target.dir);
         if (r.ok) return { ok: true, path: r.dest, system: true, folder: target.dir };
-        errors.push(r.declined ? 'Windows asked for admin rights and the copy did not happen.' : `${target.dir}: copy failed`);
+        if (!r.declined) return { ok: false, error: "Couldn't replace the Bridge in Common Files\\VST3. If FL Studio or another DAW is open, close it and install again." };
+        errors.push('Windows asked for admin rights and the copy did not happen.');
         continue;
       }
+      const busy = err.code === 'EBUSY' || (err.code === 'EPERM' && String(err.path || '').includes(BRIDGE_BUNDLE));
+      if (busy) return { ok: false, error: 'FL Studio has the Bridge open. Close FL Studio, then install again.' };
       errors.push(`${target.dir}: ${err.code || err.message}`);
     }
   }
-  if (errors.length) return { ok: false, error: `Couldn't copy the Bridge plugin. ${errors.join(' ')}` };
-  return { ok: false, error: "Couldn't copy the Bridge plugin." };
+  return { ok: false, error: `Couldn't copy the Bridge plugin. ${errors.join(' ')}`.trim() };
 }
 
 function bridgeInstalled() {
