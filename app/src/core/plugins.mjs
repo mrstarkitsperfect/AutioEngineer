@@ -20,7 +20,7 @@ export const STATUS = {
   crashed: 'Crashed in test',
 };
 
-export function defaultRoots(platform = process.platform, home = os.homedir()) {
+export function defaultRoots(platform = process.platform, home = os.homedir(), documents = `${home}/Documents`) {
   if (platform === 'win32') {
     const pf = process.env.ProgramFiles || 'C:/Program Files';
     const pf86 = process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)';
@@ -36,8 +36,8 @@ export function defaultRoots(platform = process.platform, home = os.homedir()) {
         { dir: `${pf86}/Steinberg/VSTPlugins`, format: 'vst2' },
         { dir: `${common}/Avid/Audio/Plug-Ins`, format: 'aax' },
       ],
-      flDatabase: [`${home}/Documents/Image-Line/FL Studio/Presets/Plugin database/Installed`],
-      libraries: [`${home}/Documents/Native Instruments`, `${home}/Documents/Splice`, `${home}/Splice`],
+      flDatabase: [...new Set([documents, `${home}/Documents`])].map((d) => `${d}/Image-Line/FL Studio/Presets/Plugin database/Installed`),
+      libraries: [`${documents}/Native Instruments`, `${documents}/Splice`, `${home}/Splice`],
     };
   }
   if (platform === 'darwin') {

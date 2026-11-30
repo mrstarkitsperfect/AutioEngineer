@@ -25,6 +25,7 @@ class FakeFL:
         self.names = {0: "Master", 3: "Lead Vox"}
         self.markers = []
         self.sent = []
+        self.assigned = True
         self.recorded_ranges = []  # (from, to) while record and play were on
         self._rec_from = None
 
@@ -56,7 +57,11 @@ class FakeFL:
     def install(self):
         fl = self
         modules = {
-            "device": {"midiOutSysex": lambda data: fl.sent.append(bytes(data))},
+            "device": {
+                "midiOutSysex": lambda data: fl.sent.append(bytes(data)),
+                "isAssigned": lambda: fl.assigned,
+                "getPortNumber": lambda: 200,
+            },
             "transport": {
                 "start": fl.start,
                 "stop": fl.stop,
@@ -75,7 +80,10 @@ class FakeFL:
                 "getCurrentTempo": lambda: 140000,
             },
             "general": {"getVersion": lambda: 36, "getRecPPQ": lambda: fl.ppq},
-            "ui": {"getVersion": lambda mode=4: {0: 26, 1: 1, 4: "Producer Edition v26.1.6"}.get(mode, 0)},
+            "ui": {
+                "getVersion": lambda mode=4: {0: 26, 1: 1, 4: "Producer Edition v26.1.6"}.get(mode, 0),
+                "setHintMsg": lambda msg: None,
+            },
             "arrangement": {"addAutoTimeMarker": lambda t, n: fl.markers.append((t, n))},
         }
         for name, attrs in modules.items():
@@ -109,6 +117,12 @@ def messages(fl):
     return out
 
 
+class NonSysex:
+    """A note or CC event: has no sysex data."""
+    sysex = None
+    handled = False
+
+
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.fl = FakeFL()
@@ -140,6 +154,29 @@ class BridgeTests(unittest.TestCase):
         event = types.SimpleNamespace(sysex=bytes([0xF0, 0x43, 0x10, 0xF7]), handled=False)
         self.script.OnSysEx(event)
         self.assertFalse(event.handled)
+
+    def test_sysex_is_taken_in_on_midi_in(self):
+        event = Event("hello")
+        self.script.OnMidiIn(event)
+        self.assertTrue(event.handled)
+        self.assertTrue(any(m.startswith("hello|") for m in messages(self.fl)))
+        note = NonSysex()
+        self.script.OnMidiIn(note)
+        self.assertFalse(note.handled)
+
+    def test_state_reports_how_many_app_messages_fl_heard(self):
+        self.send("hello")
+        self.send("pos|ticks=0")
+        self.script.OnIdle()
+        self.fl.sent.clear()
+        for _ in range(60):
+            self.script.OnIdle()
+        _, s = self.script.decode([m for m in messages(self.fl) if m.startswith("state|")][-1])
+        self.assertEqual(s["heard"], "2")
+
+    def test_init_works_without_output_port(self):
+        self.fl.assigned = False
+        self.script.OnInit()  # prints a hint, must not raise
 
     def test_arm_change_is_reported(self):
         self.script.OnIdle()

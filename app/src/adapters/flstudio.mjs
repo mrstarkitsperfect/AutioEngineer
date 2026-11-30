@@ -5,6 +5,9 @@ import { Emitter } from './emitter.mjs';
 import { toSysex, fromSysex, parseState } from '../core/protocol.mjs';
 import { flSupport } from '../core/versions.mjs';
 
+// The FL script version this app expects (fl-script/AutioEngineer/device_AutioEngineer.py).
+export const SCRIPT_VERSION = '0.1.1';
+
 export const DEFAULT_PORTS = { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' };
 
 export class FLStudioAdapter extends Emitter {
@@ -20,6 +23,8 @@ export class FLStudioAdapter extends Emitter {
     this.lastHeard = 0;
     this.state = {};
     this.info = null;
+    // For the connection check in the app: who hears whom.
+    this.stats = { sent: 0, received: 0, flHeard: 0, lastType: '', lastAt: 0 };
     this.onMessage = (e) => this.receive(e.data);
   }
 
@@ -39,6 +44,22 @@ export class FLStudioAdapter extends Emitter {
   listPorts() {
     const names = (map) => (map ? [...map.values()].map((p) => p.name) : []);
     return { inputs: names(this.midi?.inputs), outputs: names(this.midi?.outputs) };
+  }
+
+  // Plain-English reading of the stats, for the connection card.
+  diagnosis() {
+    const st = this.stats;
+    if (!this.midi) return { ok: false, text: 'The app was not allowed to use MIDI. Restart AutioEngineer.' };
+    if (!this.output || !this.input) return { ok: false, text: `Create the missing loopMIDI port${!this.output && !this.input ? 's' : ''} with exactly these names, then click Test connection.` };
+    if (this.connected) return { ok: true, text: 'Connected. FL Studio and AutioEngineer hear each other.' };
+    if (st.received === 0) {
+      return {
+        ok: false,
+        text: 'The app is sending, but nothing comes back from FL Studio. In FL, open View > Script output and pick AutioEngineer. If it is not listed, the script is not running: check the Input port\'s Controller type. If it says "Output port NOT assigned", set the Output port number to match the Input.',
+      };
+    }
+    if (st.flHeard === 0) return { ok: false, text: 'FL Studio is talking, but it does not hear the app. In FL\'s MIDI settings, the Input "AutioEngineer to FL" must be Enabled with Controller type AutioEngineer.' };
+    return { ok: false, text: 'Both sides are talking. Waiting for FL to answer hello…' };
   }
 
   findPort(map, wanted) {
@@ -93,7 +114,13 @@ export class FLStudioAdapter extends Emitter {
 
   send(type, fields = {}) {
     if (!this.output) return false;
-    this.output.send(toSysex(type, fields));
+    try {
+      this.output.send(toSysex(type, fields));
+    } catch (err) {
+      this.stats.sendError = String(err && err.message ? err.message : err);
+      return false;
+    }
+    this.stats.sent += 1;
     return true;
   }
 
@@ -102,6 +129,11 @@ export class FLStudioAdapter extends Emitter {
     if (!msg) return;
     this.lastHeard = this.now();
     const { type, fields } = msg;
+    this.stats.received += 1;
+    this.stats.lastType = type;
+    this.stats.lastAt = this.lastHeard;
+    if (fields.heard !== undefined) this.stats.flHeard = Number(fields.heard) || 0;
+    if (fields.script) this.stats.script = fields.script;
     if (type === 'hello') {
       this.info = {
         script: fields.script,
