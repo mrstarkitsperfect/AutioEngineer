@@ -24,12 +24,20 @@ npm start
 ## 2. One-time FL Studio setup
 
 1. **Create two MIDI ports.** Install the free [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html). In loopMIDI, type `AutioEngineer to FL` in the "New port-name" box and click **+**. Then do the same for `AutioEngineer from FL`. Leave loopMIDI running (it sits in the tray).
-2. **Install the FL script.** In the AutioEngineer setup screen, click **Install it for me**. It copies `device_AutioEngineer.py` into `Documents\Image-Line\FL Studio\Settings\Hardware\AutioEngineer\`. (By hand: copy the `fl-script\AutioEngineer` folder from the repo into `Documents\Image-Line\FL Studio\Settings\Hardware\`.)
+2. **Install the FL script.** In the AutioEngineer setup screen, click **Install it for me**. It copies `device_AutioEngineer.py` into `Image-Line\FL Studio\Settings\Hardware\AutioEngineer\` inside FL's user data folder. It checks both `Documents` and `OneDrive\Documents`. If your FL uses another folder (FL: **Options > File > User data folder**), click **Pick FL's folder** and choose that folder. FL only finds new scripts when it starts, so restart FL afterwards.
 3. **Turn it on in FL Studio.** Restart FL Studio. Open **Options > MIDI settings**.
    - In the **Input** list, click `AutioEngineer to FL`. Set **Controller type** to **AutioEngineer (user)**, click **Enable**, and set **Port** to **200**.
    - In the **Output** list, click `AutioEngineer from FL` and set its **Port** to **200** too.
 4. **Stop FL's record dialog from popping up.** In FL, click the record button once. In the "What would you like to record?" box, choose **Audio, into the playlist as an audio clip** and untick the box that shows the dialog every time. Turn record back off.
 5. In AutioEngineer, click **Test connection**. All three checks should turn green, and the top of the panel shows your FL version in a green pill.
+
+### If the script isn't answering
+
+The connection card on the Session tab counts the messages going each way and says what to fix. To check FL's side:
+
+1. In FL, open **Options > File** and look at **User data folder**. The script must be in `<that folder>\FL Studio\Settings\Hardware\AutioEngineer`. If the app didn't put it there, click **Pick FL's folder** and choose that folder. Then restart FL, because FL only finds new scripts when it starts.
+2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. The Output `AutioEngineer to FL` should have **no** port number, so FL doesn't send messages back to itself.
+3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.1.1 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
 
 ## 3. First run and overlay
 

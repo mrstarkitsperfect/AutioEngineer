@@ -734,6 +734,11 @@ function scanStatus() {
   return null;
 }
 
+function showInstall(r) {
+  ui.installMsg = r.ok ? `Installed to ${r.paths.join(' and ')}. Restart FL Studio so it finds the script.` : r.error;
+  render(true);
+}
+
 function flSetupSteps(compact) {
   const mac = appInfo?.platform === 'darwin';
   const p = settings.midiPorts;
@@ -742,8 +747,10 @@ function flSetupSteps(compact) {
       ? h('li', {}, h('b', {}, 'Create two MIDI ports. '), 'Open Audio MIDI Setup > Window > Show MIDI Studio > IAC Driver. Tick "Device is online" and add two ports named ', h('code', {}, p.toFl), ' and ', h('code', {}, p.fromFl), '.')
       : h('li', {}, h('b', {}, 'Create two MIDI ports. '), 'Install the free ', h('a', { href: 'https://www.tobias-erichsen.de/software/loopmidi.html', target: '_blank' }, 'loopMIDI'), ', then add two ports named ', h('code', {}, p.toFl), ' and ', h('code', {}, p.fromFl), '.'),
     h('li', {}, h('b', {}, 'Install the FL script. '),
-      h('button', { class: 'btn sm', style: 'margin:4px 0', onClick: async () => { const r = await ae.installFlScript(); ui.installMsg = r.ok ? `Installed to ${r.path}` : r.error; render(true); } }, 'Install it for me'),
-      ui.installMsg ? h('div', { class: 'faint' }, ui.installMsg) : null),
+      h('div', { class: 'row wrap', style: 'margin:4px 0' },
+        h('button', { class: 'btn sm', onClick: async () => { showInstall(await ae.installFlScript()); } }, 'Install it for me'),
+        h('button', { class: 'btn sm ghost', title: "Use this if FL's Options > File > User data folder is somewhere else", onClick: async () => { const r = await ae.pickFlUserData(); if (!r.canceled) showInstall(r); } }, "Pick FL's folder")),
+      ui.installMsg ? h('div', { class: 'faint', style: 'user-select:text' }, ui.installMsg) : null),
     h('li', {}, h('b', {}, 'Turn it on in FL Studio. '), 'Restart FL Studio, then open Options > MIDI settings. Under Input, pick ', h('code', {}, p.toFl), ', set Controller type to ', h('b', {}, 'AutioEngineer'), ', click Enable, and give it port number 200. Under Output, pick ', h('code', {}, p.fromFl), ' and give it the same port number, 200.'),
     h('li', {}, h('b', {}, 'Test it. '), 'Click Test connection. All three checks turn green.'));
 }

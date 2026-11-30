@@ -1,5 +1,5 @@
 // AutioEngineer desktop app: Electron main process.
-import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { SettingsStore } from './src/core/settings.mjs';
 import { detectInstalled } from './src/core/daws.mjs';
 import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
+import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDir } from './src/core/flpaths.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke-test');
@@ -162,12 +163,33 @@ function scriptSource() {
   return candidates.find((c) => fs.existsSync(path.join(c, 'device_AutioEngineer.py')));
 }
 
-// FL keeps user data in the Documents folder, which Windows may have moved
-// (for example into OneDrive). Ask the OS where Documents really is.
-function flHardwareDir() {
-  const candidates = [app.getPath('documents'), path.join(os.homedir(), 'Documents'), path.join(os.homedir(), 'OneDrive', 'Documents')];
-  const roots = candidates.map((d) => path.join(d, 'Image-Line', 'FL Studio', 'Settings', 'Hardware'));
-  return roots.find((r) => fs.existsSync(path.dirname(r))) || roots[0];
+// Every FL Studio user data folder on this computer (see src/core/flpaths.mjs).
+function flUserDataDirs() {
+  const candidates = flUserDataCandidates({
+    path,
+    home: os.homedir(),
+    documents: app.getPath('documents'),
+    env: process.env,
+    chosen: store.get().flUserDataDir,
+  });
+  return { candidates, found: existingFlUserData({ fs, path, candidates }) };
+}
+
+function installScript() {
+  const src = scriptSource();
+  if (!src) return { ok: false, error: 'Could not find the FL Studio script inside the app.' };
+  const { candidates, found } = flUserDataDirs();
+  if (!found.length) {
+    return { ok: false, needsFolder: true, error: `Couldn't find FL Studio's user data folder (looked in ${candidates.join(', ')}). In FL, check Options > File > User data folder, then click "Pick FL's folder".` };
+  }
+  const paths = [];
+  for (const dir of found) {
+    const dest = path.join(hardwareDir(path, dir), 'AutioEngineer');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.copyFileSync(path.join(src, 'device_AutioEngineer.py'), path.join(dest, 'device_AutioEngineer.py'));
+    paths.push(dest);
+  }
+  return { ok: true, paths };
 }
 
 function wireIpc() {
@@ -185,7 +207,7 @@ function wireIpc() {
   ipcMain.handle('plugins:scan', async (e) => {
     const s = store.get();
     const result = await scanPlugins({
-      roots: defaultRoots(process.platform, os.homedir(), app.getPath('documents')),
+      roots: { ...defaultRoots(process.platform, os.homedir(), app.getPath('documents')), flDatabase: flUserDataDirs().found.map((d) => pluginDatabaseDir(path, d)) },
       daw: s.activeDaw || 'fl',
       disabled: s.disabledPlugins,
       onProgress: (p) => e.sender.send('plugins:progress', p),
@@ -193,17 +215,20 @@ function wireIpc() {
     fs.writeFileSync(path.join(app.getPath('userData'), 'plugins.json'), JSON.stringify(result));
     return result;
   });
-  ipcMain.handle('fl:installScript', async () => {
-    const src = scriptSource();
-    if (!src) return { ok: false, error: 'Could not find the FL Studio script inside the app.' };
-    const hw = flHardwareDir();
-    if (!fs.existsSync(path.dirname(hw))) return { ok: false, error: `FL Studio settings folder not found at ${path.dirname(hw)}. Open FL Studio once, then try again.` };
-    const dest = path.join(hw, 'AutioEngineer');
-    fs.mkdirSync(dest, { recursive: true });
-    fs.copyFileSync(path.join(src, 'device_AutioEngineer.py'), path.join(dest, 'device_AutioEngineer.py'));
-    return { ok: true, path: dest };
+  ipcMain.handle('fl:installScript', () => installScript());
+  ipcMain.handle('fl:pickUserData', async () => {
+    const res = await dialog.showOpenDialog(overlay, {
+      title: "Pick FL Studio's User data folder (FL: Options > File > User data folder)",
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true };
+    store.set({ flUserDataDir: res.filePaths[0] });
+    return installScript();
   });
-  ipcMain.handle('fl:openScriptFolder', () => shell.openPath(fs.existsSync(flHardwareDir()) ? flHardwareDir() : os.homedir()));
+  ipcMain.handle('fl:openScriptFolder', () => {
+    const { found } = flUserDataDirs();
+    return shell.openPath(found[0] ? hardwareDir(path, found[0]) : os.homedir());
+  });
   ipcMain.on('win:mode', (_e, next) => setMode(next));
   ipcMain.on('win:move', (_e, { dx, dy }) => {
     if (!overlay) return;

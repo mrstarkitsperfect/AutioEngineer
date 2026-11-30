@@ -6,7 +6,8 @@ export const DEFAULTS = {
   setupDone: false,
   dawIds: [], // DAWs on file (the picker allows several)
   activeDaw: null,
-  simulator: false, // try the overlay without FL Studio
+  simulator: false,
+  flUserDataDir: null, // FL's Options > File > User data folder, if we can't find it ourselves // try the overlay without FL Studio
   midiPorts: { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' },
   options: { beatsPerBar: 4, preRollBars: 1, punchMethod: 'dropin', autoContinueSec: 0, defaultLineBars: 2 },
   booth: { secondsPerLine: 4, fontScale: 1 },
