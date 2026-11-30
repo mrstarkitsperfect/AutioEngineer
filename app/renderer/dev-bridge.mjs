@@ -10,6 +10,8 @@ const on = (name) => (cb) => {
 };
 const fire = (name, data) => (listeners[name] || []).forEach((cb) => cb(data));
 
+const devBridges = [];
+
 export function installDevBridge() {
   let settings = {};
   try {
@@ -63,6 +65,30 @@ export function installDevBridge() {
       return structuredClone(fakeScan);
     },
     lastScan: async () => null,
+    testPlugins: async () => {
+      for (let i = 1; i <= 3; i++) {
+        fire('plugins:testProgress', { step: i, steps: 3, label: 'Testing…' });
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      const scan = structuredClone(fakeScan);
+      scan.plugins[0] = { ...scan.plugins[0], status: 'works-full', path: 'C:/Program Files/Common Files/VST3/FabFilter Pro-Q 3.vst3', reason: 'Loaded and ran audio in a sandbox test. The Bridge can host it and set its 412 controls.' };
+      scan.plugins[1] = { ...scan.plugins[1], status: 'crashed', reason: 'Crashed while getting ready to play in the sandbox test, so the Bridge won\'t load it. It may still work inside FL Studio.' };
+      scan.counts = { 'works-full': 1, 'works-basic': 2, 'not-supported': 1, crashed: 1 };
+      fakeScan.plugins = scan.plugins;
+      fakeScan.counts = scan.counts;
+      return { ok: true, scan };
+    },
+    bridgeInfo: async () => ({ bridges: devBridges, installed: true, system: true, folder: 'C:/Program Files/Common Files/VST3', bundled: true }),
+    bridgeRequest: async (id, order) => {
+      const b = devBridges.find((x) => x.id === id);
+      if (order.t === 'add') b.chain.push({ slot: `s${b.chain.length + 1}`, name: order.path.split('/').pop().replace('.vst3', ''), vendor: 'FabFilter', params: 412, latency: 0, hasEditor: true, bypass: false });
+      if (order.t === 'remove') b.chain = b.chain.filter((s) => s.slot !== order.slot);
+      if (order.t === 'bypass') b.chain.find((s) => s.slot === order.slot).bypass = order.on;
+      fire('bridge:list', structuredClone(devBridges));
+      return { ok: true };
+    },
+    installBridge: async () => ({ ok: true, folder: 'C:/Program Files/Common Files/VST3', system: true }),
+    onTestProgress: on('plugins:testProgress'), onBridges: on('bridge:list'),
     installFlScript: async () => ({ ok: true, paths: ['C:/Users/Artist/OneDrive/Documents/Image-Line/FL Studio/Settings/Hardware/AutioEngineer'] }),
     pickFlUserData: async () => ({ ok: false, canceled: true }),
     openFlScriptFolder: async () => {},
@@ -78,4 +104,5 @@ export function installDevBridge() {
     onBoothState: on('booth:state'), onBoothReady: on('booth:ready'), onBoothClosed: on('booth:closed'),
   };
   window.__fireDev = fire;
+  window.__devBridges = devBridges;
 }

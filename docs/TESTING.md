@@ -1,6 +1,6 @@
-# Testing build 0.1 in FL Studio
+# Testing build 0.2 in FL Studio
 
-This build covers: first-run DAW picker, recording presets, the overlay (button, mini bar, panel), plugin scan with statuses and the "Use" toggle, arm-to-record, One Take It, Punch-In, take labels, and the lyrics teleprompter with a booth view.
+This build covers: the Bridge plugin with your vocal chain, sandbox plugin tests, first-run DAW picker, recording presets, the overlay (button, mini bar, panel), plugin scan with statuses and the "Use" toggle, arm-to-record, One Take It, Punch-In, take labels, and the lyrics teleprompter with a booth view.
 
 It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (the three versions we support). If you have more than one installed, repeat part 4 in each.
 
@@ -8,7 +8,7 @@ It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (t
 
 Pick one.
 
-**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.1.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
+**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.2.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
 
 **B. Run from the code.** Install [Node.js 22 LTS](https://nodejs.org), then in a terminal:
 
@@ -93,14 +93,34 @@ Open a beat (or any project). In FL's mixer, pick an insert, set its input to yo
 | Click the status filters | List narrows |
 | Turn off "Use" on a plugin | It greys out and stays off after restarting the app. FL itself is unchanged |
 
-Nothing shows "Works fully" or "Crashed in test" yet. Both need the Bridge plugin and its sandbox test-load, which come in a later build.
+"Works fully" and "Crashed in test" only appear after **Test plugins** (part 7).
 
-## 7. What to send back
+## 7. Bridge plugin and vocal chain (build 0.2)
+
+The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads your own plugins into it, so you hear the chain while you record.
+
+| Step | Expected |
+|---|---|
+| Plugins tab > **Test plugins** | A progress bar while each VST3 is loaded in its own sandbox. It can take a few minutes the first time. Afterwards plugins show **Works fully** or **Crashed in test**, with a reason. VST2, CLAP and FL stock plugins stay "Works (basic)" |
+| If a plugin pops up a license or sign-in window during the test | It is marked "Froze…". Open it once in FL, then click Test plugins again |
+| Mix tab > **Install the Bridge** | Says which folder it went to |
+| If it went to `...\AppData\Local\Programs\Common\VST3` | In FL: Options > Manage plugins > Plugin search paths, add that folder |
+| FL: Options > Manage plugins > **Find plugins** | "AutioEngineer Bridge" is listed under Effects |
+| Name your vocal insert "Vocal", put AutioEngineer Bridge in one of its slots | The Bridge window says "Connected to the AutioEngineer app" with the insert name. The Mix tab shows "Vocal chain" with a green pill |
+| Mix tab > Add a plugin (e.g. an EQ) > **Add** | It appears in the chain in the app and in the Bridge window in FL. You hear it on the vocal |
+| **Open** | The plugin's own window opens on top of FL |
+| **On/Off**, the arrows, **✕** | Bypass, reorder and remove work, and FL keeps playing |
+| Save the FL project, close and reopen it | The chain comes back inside the Bridge |
+| Record a take with the chain on | Tell me whether the recorded clip is **dry** (no effects) or **wet** (with the chain). |
+
+## 8. What to send back
 
 - Your FL Studio version (it's in the green pill at the top of the panel).
 - Which steps didn't match "Expected", and what you saw instead. A screenshot helps.
 - Which punch method worked (part 4).
 - Plugin counts per status, and any plugin whose status looks wrong.
+- Plugin test counts (Works fully / Crashed in test) and any plugin whose result looks wrong.
+- Whether the take with the Bridge chain came out dry or wet.
 - Anything that felt slow, confusing or in the way while recording.
 
 ## No FL Studio handy?
