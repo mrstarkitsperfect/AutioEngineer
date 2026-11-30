@@ -6,7 +6,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { SettingsStore } from './src/core/settings.mjs';
 import { detectInstalled } from './src/core/daws.mjs';
-import { scanPlugins } from './src/core/plugins.mjs';
+import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke-test');
@@ -74,6 +74,21 @@ function setMode(next) {
   overlay.webContents.send('win:mode', next);
 }
 
+// Windows drops "always on top" when another app (like FL Studio) takes focus or
+// goes full screen. Use the highest level and re-assert it whenever we lose focus.
+function keepOnTop(win) {
+  const lift = () => {
+    if (!win || win.isDestroyed() || !win.isVisible()) return;
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (!win.isFocused()) win.moveTop();
+  };
+  lift();
+  win.on('blur', lift);
+  win.on('show', lift);
+  const timer = setInterval(lift, 1500);
+  win.on('closed', () => clearInterval(timer));
+}
+
 function createOverlay() {
   overlay = new BrowserWindow({
     ...MODES.setup,
@@ -88,7 +103,7 @@ function createOverlay() {
     show: !isSmoke,
     webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
-  overlay.setAlwaysOnTop(true, 'floating');
+  keepOnTop(overlay);
   overlay.setVisibleOnAllWorkspaces?.(true);
   overlay.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
@@ -147,8 +162,12 @@ function scriptSource() {
   return candidates.find((c) => fs.existsSync(path.join(c, 'device_AutioEngineer.py')));
 }
 
+// FL keeps user data in the Documents folder, which Windows may have moved
+// (for example into OneDrive). Ask the OS where Documents really is.
 function flHardwareDir() {
-  return path.join(os.homedir(), 'Documents', 'Image-Line', 'FL Studio', 'Settings', 'Hardware');
+  const candidates = [app.getPath('documents'), path.join(os.homedir(), 'Documents'), path.join(os.homedir(), 'OneDrive', 'Documents')];
+  const roots = candidates.map((d) => path.join(d, 'Image-Line', 'FL Studio', 'Settings', 'Hardware'));
+  return roots.find((r) => fs.existsSync(path.dirname(r))) || roots[0];
 }
 
 function wireIpc() {
@@ -166,6 +185,7 @@ function wireIpc() {
   ipcMain.handle('plugins:scan', async (e) => {
     const s = store.get();
     const result = await scanPlugins({
+      roots: defaultRoots(process.platform, os.homedir(), app.getPath('documents')),
       daw: s.activeDaw || 'fl',
       disabled: s.disabledPlugins,
       onProgress: (p) => e.sender.send('plugins:progress', p),

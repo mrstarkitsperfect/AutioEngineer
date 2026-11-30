@@ -79,3 +79,18 @@ test('Simulator behaves like FL: pre-roll, drop in, punch out', () => {
   assert.equal(rec.from, 384, 'rolled back one bar');
   assert.ok(rec.to >= 3 * 384, 'punched out at bar 4');
 });
+
+test('FL adapter explains which side of the link is broken', () => {
+  const midi = fakeMidi();
+  const a = new FLStudioAdapter({ midiAccess: midi.access, timers: noTimers, now: () => 0 });
+  a.start();
+  assert.match(a.diagnosis().text, /nothing comes back from FL/);
+  midi.fromFl('state', { heard: 0, armed: '' });
+  assert.match(a.diagnosis().text, /does not hear the app/);
+  midi.fromFl('hello', { major: 26, script: '0.1.1' });
+  assert.equal(a.diagnosis().ok, true);
+  assert.equal(a.stats.script, '0.1.1');
+  const none = new FLStudioAdapter({ midiAccess: { inputs: new Map(), outputs: new Map() }, timers: noTimers });
+  none.start();
+  assert.match(none.diagnosis().text, /missing loopMIDI ports/);
+});

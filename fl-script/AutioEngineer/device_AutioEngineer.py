@@ -26,7 +26,7 @@ import general
 import ui
 import arrangement
 
-SCRIPT_VERSION = "0.1.0"
+SCRIPT_VERSION = "0.1.1"
 HEADER = bytes([0xF0, 0x7D, 0x41, 0x45])  # 7D = non-commercial ID, "AE"
 FOOTER = bytes([0xF7])
 
@@ -94,6 +94,7 @@ def safe(fn, default=None):
 
 class Bridge:
     def __init__(self):
+        self.heard = 0  # messages received from the app (shown in its diagnostics)
         self.idles = 0
         self.last_state = ""
         self.last_pos = None
@@ -140,6 +141,7 @@ class Bridge:
             "armed": self.armed_tracks(),
             "tempo": self.tempo(),
             "job": self.job["kind"] + ":" + self.job["phase"] if self.job else "",
+            "heard": self.heard,
         }
 
     def send_state(self, force=False):
@@ -161,7 +163,14 @@ class Bridge:
 
     def handle(self, text):
         msg_type, f = decode(text)
+        self.heard += 1
         if msg_type == "hello":
+            if self.heard == 1:
+                log("Heard the AutioEngineer app.")
+                safe(lambda: ui.setHintMsg("AutioEngineer connected"))
+            if not safe(device.isAssigned, True):
+                log("Can't answer the app: no MIDI output port is assigned. In Options > MIDI settings, "
+                    "set the Output 'AutioEngineer from FL' to the same Port number as the Input.")
             info = self.fl_info()
             self.send("hello", info)
             self.send_state(force=True)
@@ -298,10 +307,39 @@ class Bridge:
                 self.send_pos()
 
 
+def log(text):
+    print("[AutioEngineer] " + text)
+
+
+def matches(event):
+    """Our SysEx message? (other devices on the same port are left alone)"""
+    try:
+        data = event.sysex
+        return bool(data) and bytes(data[:4]) == HEADER
+    except Exception:  # noqa: BLE001 - non-SysEx events may not carry .sysex
+        return False
+
+
+def take_sysex(event):
+    event.handled = True
+    data = bytes(event.sysex)
+    payload = data[4:-1] if data[-1:] == FOOTER else data[4:]
+    try:
+        bridge.handle(payload.decode("ascii", "replace"))
+    except Exception as err:  # noqa: BLE001 - never crash FL's script host
+        log("Error: %s" % err)
+        bridge.send("error", {"message": err})
+
+
 bridge = Bridge()
 
 
 def OnInit():
+    port = safe(device.getPortNumber, -1)
+    assigned = safe(device.isAssigned, False)
+    log("Script %s loaded (MIDI port %s). Output port %s." % (
+        SCRIPT_VERSION, port, "assigned" if assigned else "NOT assigned: set the Output 'AutioEngineer from FL' to the same port number"))
+    safe(lambda: ui.setHintMsg("AutioEngineer script loaded"))
     bridge.send("hello", bridge.fl_info())
     bridge.send_state(force=True)
 
@@ -318,13 +356,12 @@ def OnRefresh(flags):
     bridge.send_state()
 
 
+def OnMidiIn(event):
+    # Take our messages at the first chance, before FL processes them.
+    if matches(event):
+        take_sysex(event)
+
+
 def OnSysEx(event):
-    data = bytes(event.sysex)
-    if data[:4] != HEADER:
-        return
-    event.handled = True
-    payload = data[4:-1] if data[-1:] == FOOTER else data[4:]
-    try:
-        bridge.handle(payload.decode("ascii", "replace"))
-    except Exception as err:  # noqa: BLE001 - never crash FL's script host
-        bridge.send("error", {"message": err})
+    if matches(event):
+        take_sysex(event)

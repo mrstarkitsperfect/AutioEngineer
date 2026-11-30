@@ -2,7 +2,7 @@
 import { DAWS } from '../src/core/daws.mjs';
 import { Session, STYLES } from '../src/core/session.mjs';
 import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/core/lyrics.mjs';
-import { FLStudioAdapter } from '../src/adapters/flstudio.mjs';
+import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
 import { FL_SUPPORTED } from '../src/core/versions.mjs';
 
@@ -188,7 +188,8 @@ function structureKey() {
   const { daw, ...rest } = snap;
   const dawKey = { ...daw, pos: undefined, bar: undefined };
   const { scan, ...uiRest } = ui;
-  return JSON.stringify([uiRest, scan?.scannedAt, settings?.disabledPlugins, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+  const link = adapter?.stats ? [adapter.stats, adapter.listPorts?.()] : null;
+  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
 function render(force = false) {
@@ -216,6 +217,8 @@ function patchLive() {
   }
 }
 setInterval(() => snap?.autoAt && patchLive(), 250);
+// Keep the connection check live while FL isn't connected yet.
+setInterval(() => adapter?.stats && !snap?.daw.connected && render(), 1000);
 
 function view() {
   if (ui.mode === 'setup') return setupView();
@@ -437,10 +440,23 @@ async function setOption(key, value) {
 
 function portChecks() {
   const p = ui.ports;
+  const connected = snap?.daw.connected;
+  const st = adapter?.stats;
+  const diag = adapter?.diagnosis?.();
+  const seen = adapter?.listPorts?.() || { inputs: [], outputs: [] };
+  const oldScript = connected && st?.script && st.script !== SCRIPT_VERSION;
   return h('div', { style: 'display:flex;flex-direction:column;gap:4px' },
     h('div', { class: `check ${p.toFl ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `MIDI port "${settings.midiPorts.toFl}" ${p.toFl ? 'found' : 'not found'}`),
     h('div', { class: `check ${p.fromFl ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `MIDI port "${settings.midiPorts.fromFl}" ${p.fromFl ? 'found' : 'not found'}`),
-    h('div', { class: `check ${snap?.daw.connected ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), snap?.daw.connected ? `Connected: ${snap.daw.version || 'FL Studio'}` : 'FL Studio script not answering yet'));
+    st ? h('div', { class: `check ${st.received ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `App to FL: ${st.sent} sent · FL to app: ${st.received} received · FL heard ${st.flHeard}`) : null,
+    h('div', { class: `check ${connected ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), connected ? `Connected: ${snap.daw.version || 'FL Studio'}` : 'FL Studio script not answering yet'),
+    diag && !diag.ok ? h('div', { class: 'small', style: 'color:var(--warn);margin-top:4px;user-select:text' }, diag.text) : null,
+    oldScript ? h('div', { class: 'small', style: 'color:var(--warn)' }, `FL is running an older script (v${st.script}). Click "Install it for me", then restart FL Studio.`) : null,
+    st?.sendError ? h('div', { class: 'small', style: 'color:var(--warn)' }, `Send error: ${st.sendError}`) : null,
+    !connected && st ? h('details', { class: 'small faint', style: 'margin-top:4px', open: true },
+      h('summary', { style: 'cursor:pointer' }, 'MIDI ports AutioEngineer can see'),
+      h('div', {}, `Outputs: ${seen.outputs.join(', ') || 'none'}`),
+      h('div', {}, `Inputs: ${seen.inputs.join(', ') || 'none'}`)) : null);
 }
 
 // ---- Takes tab --------------------------------------------------------------
