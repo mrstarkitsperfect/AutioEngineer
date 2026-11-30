@@ -1,6 +1,6 @@
 # Testing build 0.1 in FL Studio
 
-This build covers: first-run DAW picker, the overlay (button, mini bar, panel), plugin scan with statuses and the "Use" toggle, arm-to-record, One Take It, Punch-In, take labels, and the lyrics teleprompter with a booth view.
+This build covers: first-run DAW picker, recording presets, the overlay (button, mini bar, panel), plugin scan with statuses and the "Use" toggle, arm-to-record, One Take It, Punch-In, take labels, and the lyrics teleprompter with a booth view.
 
 It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (the three versions we support). If you have more than one installed, repeat part 4 in each.
 
@@ -69,6 +69,9 @@ Open a beat (or any project). In FL's mixer, pick an insert, set its input to yo
 | Check the playlist | A new audio clip that starts at bar 9 and ends near bar 11 |
 | Press **Ctrl+Alt+G** in review | Keeps the take and goes again |
 | Settings > Auto-continue = 5 | After a take, it counts down 5 seconds and goes again. Any button cancels it |
+| **Presets**: pick "Quick punches" in the Preset box | Switches to Punch-In with 1 bar pre-roll and a 3-second auto-continue |
+| Change something (e.g. pre-roll to 2) | The preset shows "(edited)" |
+| Click **Save**, type a name, press Enter | Your preset is in the list and is still there after restarting the app. **Delete** removes it |
 
 **If the punch clip starts at bar 8 instead of 9, or nothing is recorded at bar 9:** go to Settings > Punch method and choose **Record the pre-roll too**, then try again. Tell me which one worked; it tells me how your FL version handles switching record on mid-playback.
 

@@ -1,5 +1,7 @@
 // Stand-in for the Electron preload bridge, so the overlay can be opened in a
 // plain browser for design work and automated screenshots. Not used in the app.
+import { STARTER_PRESETS } from '../src/core/presets.mjs';
+
 const KEY = 'ae-dev-settings';
 const listeners = {};
 const on = (name) => (cb) => {
@@ -20,6 +22,7 @@ export function installDevBridge() {
     midiPorts: { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' },
     options: { beatsPerBar: 4, preRollBars: 1, punchMethod: 'dropin', autoContinueSec: 0, defaultLineBars: 2 },
     booth: { secondsPerLine: 4, fontScale: 1 }, disabledPlugins: [], windowPos: {}, session: {}, lyricsText: '',
+    presets: STARTER_PRESETS, activePreset: null,
   };
   settings = { ...defaults, ...settings };
   const save = () => {

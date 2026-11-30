@@ -5,6 +5,7 @@ import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/
 import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
 import { FL_SUPPORTED } from '../src/core/versions.mjs';
+import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
 
 if (!window.ae) {
   const { installDevBridge } = await import('./dev-bridge.mjs');
@@ -57,6 +58,7 @@ const ui = {
   scanning: false,
   pluginFilter: 'all',
   pluginQuery: '',
+  presetNaming: null, // text while naming a new preset
   lyricsEdit: false,
   stamping: false,
   stampIndex: 0,
@@ -187,9 +189,10 @@ function structureKey() {
   if (!snap) return `${ui.mode}`;
   const { daw, ...rest } = snap;
   const dawKey = { ...daw, pos: undefined, bar: undefined };
-  const { scan, ...uiRest } = ui;
+  const { scan, presetNaming, ...uiRest } = ui;
+  uiRest.naming = presetNaming !== null;
   const link = adapter?.stats ? [adapter.stats, adapter.listPorts?.()] : null;
-  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
 function render(force = false) {
@@ -360,6 +363,7 @@ function sessionTab() {
   // Recording Style
   out.push(h('div', { class: 'card' },
     h('h3', {}, 'Recording Style'),
+    presetBar(busy),
     h('div', { class: 'seg' }, Object.entries(STYLES).map(([id, st]) => h('button', { class: s.style === id ? 'on' : '', disabled: busy, onClick: () => session.setStyle(id) }, st.name))),
     h('div', { class: 'small muted', style: 'margin-top:8px' }, STYLES[s.style].blurb),
     s.style === 'one-take' ? oneTakeControls() : punchControls()));
@@ -406,6 +410,59 @@ function hotkeyLine() {
 
 function numInput(value, onChange, { min = 1, step = 1, width = 64 } = {}) {
   return h('input', { type: 'number', value: String(value), min: String(min), step: String(step), style: `width:${width}px`, onChange: (e) => onChange(Number(e.target.value)) });
+}
+
+// ---- Recording presets -------------------------------------------------------
+function presetBar(busy) {
+  const list = settings.presets || [];
+  const active = findPreset(list, settings.activePreset);
+  const edited = presetChanged(active, snap.style, snap.options);
+  if (ui.presetNaming !== null) {
+    const saveBtn = h('button', { class: 'btn sm primary', onClick: savePreset }, findPreset(list, ui.presetNaming) ? 'Replace' : 'Save');
+    const input = h('input', { type: 'text', value: ui.presetNaming, placeholder: 'Preset name', maxlength: '40', style: 'flex:1;min-width:0',
+      onInput: (e) => { ui.presetNaming = e.target.value; saveBtn.textContent = findPreset(list, e.target.value) ? 'Replace' : 'Save'; },
+      onKeydown: (e) => { if (e.key === 'Enter') savePreset(); if (e.key === 'Escape') { ui.presetNaming = null; render(true); } } });
+    setTimeout(() => input.focus(), 0);
+    return h('div', { style: 'margin-bottom:10px' },
+      h('div', { class: 'row' }, input, saveBtn,
+        h('button', { class: 'btn sm ghost', onClick: () => { ui.presetNaming = null; render(true); } }, 'Cancel')),
+      h('div', { class: 'small faint', style: 'margin-top:4px' }, 'Saves the style, pre-roll, punch method, auto-continue and line length.'));
+  }
+  return h('div', { class: 'row', style: 'margin-bottom:10px' },
+    h('span', { class: 'muted small' }, 'Preset'),
+    h('select', { disabled: busy, style: 'flex:1;min-width:0', onChange: (e) => applyPreset(e.target.value) },
+      h('option', { value: '', selected: !active }, 'Custom'),
+      list.map((p) => h('option', { value: p.name, selected: active?.name === p.name }, p === active && edited ? `${p.name} (edited)` : p.name))),
+    h('button', { class: 'btn sm', disabled: busy, onClick: () => { ui.presetNaming = active ? active.name : ''; render(true); } }, 'Save'),
+    active ? h('button', { class: 'btn sm ghost', disabled: busy, title: `Delete "${active.name}"`, onClick: deletePreset }, 'Delete') : null);
+}
+
+async function applyPreset(name) {
+  const p = findPreset(settings.presets, name);
+  if (!p) {
+    await save({ activePreset: null });
+    render(true);
+    return;
+  }
+  const options = { ...settings.options, ...p.options };
+  await save({ options, activePreset: p.name });
+  session.setOptions(options);
+  session.setStyle(p.style);
+  render(true);
+}
+
+async function savePreset() {
+  const name = cleanName(ui.presetNaming);
+  if (!name) return;
+  const preset = capturePreset(name, snap.style, settings.options);
+  ui.presetNaming = null;
+  await save({ presets: upsertPreset(settings.presets, preset), activePreset: preset.name });
+  render(true);
+}
+
+async function deletePreset() {
+  await save({ presets: removePreset(settings.presets, settings.activePreset), activePreset: null });
+  render(true);
 }
 
 function oneTakeControls() {

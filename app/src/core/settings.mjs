@@ -1,6 +1,7 @@
 // Settings saved as JSON in the app's user-data folder.
 import fs from 'node:fs';
 import path from 'node:path';
+import { STARTER_PRESETS } from './presets.mjs';
 
 export const DEFAULTS = {
   setupDone: false,
@@ -10,6 +11,8 @@ export const DEFAULTS = {
   flUserDataDir: null, // FL's Options > File > User data folder, if we can't find it ourselves // try the overlay without FL Studio
   midiPorts: { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' },
   options: { beatsPerBar: 4, preRollBars: 1, punchMethod: 'dropin', autoContinueSec: 0, defaultLineBars: 2 },
+  presets: STARTER_PRESETS, // saved recording setups (see presets.mjs)
+  activePreset: null,
   booth: { secondsPerLine: 4, fontScale: 1 },
   disabledPlugins: [],
   windowPos: {}, // per DAW
