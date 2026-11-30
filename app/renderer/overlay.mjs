@@ -53,12 +53,18 @@ function choice(id, value, options, onChange, { disabled = false, style = '', cl
   return h('div', { class: `choice ${cls}`, style, 'data-choice': id },
     h('button', { type: 'button', class: 'choice-btn', disabled, onClick: () => { ui.openChoice = open ? null : id; render(true); } },
       h('span', { class: 'choice-label' }, current ? current.label : placeholder), h('span', { class: 'choice-caret' }, '▾')),
-    open ? h('div', { class: 'choice-list' }, options.map((o) => h('button', {
+    open ? h('div', { class: 'choice-list', 'data-scroll': `choice:${id}` }, options.map((o) => h('button', {
       type: 'button',
       class: `choice-item ${o.value === value ? 'on' : ''}`,
       onClick: () => { ui.openChoice = null; onChange(o.value); render(true); },
     }, o.label))) : null);
 }
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ui.openChoice) {
+    ui.openChoice = null;
+    render(true);
+  }
+});
 document.addEventListener('mousedown', (e) => {
   if (ui.openChoice && !e.target.closest?.(`[data-choice="${ui.openChoice}"]`)) {
     ui.openChoice = null;
@@ -97,6 +103,7 @@ const ui = {
   bridgeBusy: false,
   addPick: '',
   openChoice: null, // id of the dropdown that is open
+  confirmDelete: null, // preset name waiting for a second click on Delete
 };
 let settings;
 let appInfo;
@@ -232,7 +239,11 @@ function structureKey() {
   const dawKey = { ...daw, pos: undefined, bar: undefined };
   const { scan, presetNaming, ...uiRest } = ui;
   uiRest.naming = presetNaming !== null;
-  const link = adapter?.stats ? [adapter.stats, adapter.listPorts?.()] : null;
+  // The message counters tick every second; they are patched in place (patchLive), so only
+  // whether each side has been heard at all changes the layout. Rebuilding every second
+  // swallowed clicks and reset open lists.
+  const st = adapter?.stats;
+  const link = st ? [{ ...st, sent: !!st.sent, received: !!st.received, flHeard: !!st.flHeard, lastAt: undefined, lastType: undefined }, adapter.listPorts?.()] : null;
   return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
@@ -249,11 +260,38 @@ function render(force = false) {
     return;
   }
   lastKey = key;
+  // A rebuild makes fresh elements, so carry over where each list was scrolled to.
+  const scrolls = new Map([...root.querySelectorAll('[data-scroll]')].map((el) => [el.dataset.scroll, el.scrollTop]));
   root.replaceChildren(view());
+  for (const el of root.querySelectorAll('.choice-list')) placeChoiceList(el);
+  for (const el of root.querySelectorAll('[data-scroll]')) {
+    if (scrolls.has(el.dataset.scroll)) el.scrollTop = scrolls.get(el.dataset.scroll);
+    else if (el.classList.contains('choice-list')) el.querySelector('.choice-item.on')?.scrollIntoView({ block: 'nearest' });
+  }
   patchLive();
 }
 
+// Keep an open dropdown inside the window: line it up with the right edge when it would
+// run off the side, and open it upwards when there is more room above than below.
+function placeChoiceList(el) {
+  const box = el.closest('.body') || root;
+  const area = box.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  if (r.right > area.right - 4) { el.style.left = 'auto'; el.style.right = '0'; }
+  const btn = el.parentElement.getBoundingClientRect();
+  const below = area.bottom - btn.bottom;
+  const above = btn.top - area.top;
+  if (r.height > below - 8 && above > below) {
+    el.style.top = 'auto';
+    el.style.bottom = 'calc(100% + 4px)';
+    el.style.maxHeight = `${Math.min(240, above - 12)}px`;
+  } else if (r.height > below - 8) {
+    el.style.maxHeight = `${Math.max(80, below - 12)}px`;
+  }
+}
+
 function patchLive() {
+  if (adapter?.stats) for (const el of root.querySelectorAll('[data-live="link"]')) el.textContent = linkText(adapter.stats);
   if (!snap) return;
   for (const el of root.querySelectorAll('[data-live="bar"]')) el.textContent = `Bar ${snap.daw.bar ?? 1}`;
   for (const el of root.querySelectorAll('[data-live="auto"]')) {
@@ -352,7 +390,7 @@ function panelView() {
       h('button', { class: 'icon-btn', title: 'Mini bar', onMousedown: (e) => e.stopPropagation(), onClick: () => setMode('mini') }, icon('mini')),
       h('button', { class: 'icon-btn', title: 'Collapse (Ctrl+Alt+A)', onMousedown: (e) => e.stopPropagation(), onClick: () => setMode('collapsed') }, icon('collapse'))),
     h('div', { class: 'tabs' }, TABS.map(([id, name]) => h('button', { class: tab === id ? 'on' : '', onClick: () => { ui.tab = id; render(true); } }, name))),
-    h('div', { class: 'body' }, tabView(tab)));
+    h('div', { class: 'body', 'data-scroll': `tab:${tab}` }, tabView(tab)));
 }
 
 function connectionPill() {
@@ -559,8 +597,17 @@ function hotkeyLine() {
   return keys.map(([k, a]) => `${k.replace('CommandOrControl', mac ? 'Cmd' : 'Ctrl')} ${a}`).join(' · ');
 }
 
-function numInput(value, onChange, { min = 1, step = 1, width = 64 } = {}) {
-  return h('input', { type: 'number', value: String(value), min: String(min), step: String(step), style: `width:${width}px`, onChange: (e) => onChange(Number(e.target.value)) });
+// Number box that keeps its value in range: whole numbers unless step is a fraction,
+// and an empty or silly entry snaps back to the nearest allowed value right in the box.
+function numInput(value, onChange, { min = 1, max = 9999, step = 1, width = 64 } = {}) {
+  return h('input', { type: 'number', value: String(value), min: String(min), max: String(max), step: String(step), style: `width:${width}px`, onChange: (e) => {
+    let v = Number(e.target.value);
+    if (!Number.isFinite(v) || e.target.value === '') v = Number(value);
+    v = step >= 1 ? Math.round(v) : Math.round(v / step) * step;
+    v = Math.min(max, Math.max(min, Number(v.toFixed(2))));
+    e.target.value = String(v);
+    onChange(v);
+  } });
 }
 
 // ---- Recording presets -------------------------------------------------------
@@ -583,7 +630,7 @@ function presetBar(busy) {
     h('span', { class: 'muted small' }, 'Preset'),
     choice('preset', active ? active.name : '', [{ value: '', label: 'Custom' }, ...list.map((p) => ({ value: p.name, label: p === active && edited ? `${p.name} (edited)` : p.name }))], (v) => applyPreset(v), { disabled: busy, style: 'flex:1;min-width:0' }),
     h('button', { class: 'btn sm', disabled: busy, onClick: () => { ui.presetNaming = active ? active.name : ''; render(true); } }, 'Save'),
-    active ? h('button', { class: 'btn sm ghost', disabled: busy, title: `Delete "${active.name}"`, onClick: deletePreset }, 'Delete') : null);
+    active ? h('button', { class: `btn sm ${ui.confirmDelete === active.name ? 'danger' : 'ghost'}`, disabled: busy, title: `Delete "${active.name}"`, onClick: deletePreset }, ui.confirmDelete === active.name ? 'Sure? Delete' : 'Delete') : null);
 }
 
 async function applyPreset(name) {
@@ -609,7 +656,15 @@ async function savePreset() {
   render(true);
 }
 
+// Two clicks to delete, so a stray click can't throw away a saved preset.
 async function deletePreset() {
+  if (ui.confirmDelete !== settings.activePreset) {
+    ui.confirmDelete = settings.activePreset;
+    render(true);
+    setTimeout(() => { if (ui.confirmDelete) { ui.confirmDelete = null; render(true); } }, 4000);
+    return;
+  }
+  ui.confirmDelete = null;
   await save({ presets: removePreset(settings.presets, settings.activePreset), activePreset: null });
   render(true);
 }
@@ -634,7 +689,7 @@ function punchControls() {
       h('span', { class: 'muted small' }, 'to'),
       numInput(s.punch.outBar, (v) => session.setPunch(s.punch.inBar, v)),
       h('span', { class: 'muted small' }, 'Pre-roll'),
-      numInput(s.options.preRollBars, (v) => setOption('preRollBars', Math.max(0, v)), { min: 0, width: 52 }),
+      numInput(s.options.preRollBars, (v) => setOption('preRollBars', v), { min: 0, max: 8, width: 52 }),
       h('span', { class: 'small faint' }, 'bar(s)')));
 }
 
@@ -643,6 +698,8 @@ async function setOption(key, value) {
   await save({ options });
   session.setOptions(options);
 }
+
+const linkText = (st) => `App to FL: ${st.sent} sent · FL to app: ${st.received} received · FL heard ${st.flHeard}`;
 
 function portChecks() {
   const p = ui.ports;
@@ -654,7 +711,7 @@ function portChecks() {
   return h('div', { style: 'display:flex;flex-direction:column;gap:4px' },
     h('div', { class: `check ${p.toFl ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `MIDI port "${settings.midiPorts.toFl}" ${p.toFl ? 'found' : 'not found'}`),
     h('div', { class: `check ${p.fromFl ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `MIDI port "${settings.midiPorts.fromFl}" ${p.fromFl ? 'found' : 'not found'}`),
-    st ? h('div', { class: `check ${st.received ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), `App to FL: ${st.sent} sent · FL to app: ${st.received} received · FL heard ${st.flHeard}`) : null,
+    st ? h('div', { class: `check ${st.received ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), h('span', { 'data-live': 'link' }, linkText(st))) : null,
     h('div', { class: `check ${connected ? 'ok' : 'bad'}` }, h('span', { class: 'dot' }), connected ? `Connected: ${snap.daw.version || 'FL Studio'}` : 'FL Studio script not answering yet'),
     diag && !diag.ok ? h('div', { class: 'small', style: 'color:var(--warn);margin-top:4px;user-select:text' }, diag.text) : null,
     oldScript ? h('div', { class: 'small', style: 'color:var(--warn)' }, `FL is running an older script (v${st.script}). Click "Install it for me", then restart FL Studio.`) : null,
@@ -840,16 +897,16 @@ function settingsTab() {
     h('div', { class: 'card' },
       h('h3', {}, 'Recording'),
       h('div', { class: 'kv' },
-        h('label', {}, 'Pre-roll bars'), numInput(o.preRollBars, (v) => setOption('preRollBars', Math.max(0, v)), { min: 0 }),
-        h('label', {}, 'Beats per bar'), numInput(o.beatsPerBar, (v) => setOption('beatsPerBar', Math.max(1, v))),
+        h('label', {}, 'Pre-roll bars'), numInput(o.preRollBars, (v) => setOption('preRollBars', v), { min: 0, max: 8 }),
+        h('label', {}, 'Beats per bar'), numInput(o.beatsPerBar, (v) => setOption('beatsPerBar', v), { max: 16 }),
         h('label', {}, 'Punch method'), choice('punchMethod', o.punchMethod, [{ value: 'dropin', label: 'Drop in on the line' }, { value: 'preroll', label: 'Record the pre-roll too' }], (v) => setOption('punchMethod', v)),
-        h('label', {}, 'Default line length'), numInput(o.defaultLineBars, (v) => setOption('defaultLineBars', Math.max(1, v))),
-        h('label', {}, 'Auto-continue'), h('div', { class: 'row' }, numInput(o.autoContinueSec, (v) => setOption('autoContinueSec', Math.max(0, v)), { min: 0 }), h('span', { class: 'small muted' }, 'seconds (0 = wait for me)')))),
+        h('label', {}, 'Default line length'), numInput(o.defaultLineBars, (v) => setOption('defaultLineBars', v), { max: 16 }),
+        h('label', {}, 'Auto-continue'), h('div', { class: 'row' }, numInput(o.autoContinueSec, (v) => setOption('autoContinueSec', v), { min: 0, max: 60 }), h('span', { class: 'small muted' }, 'seconds (0 = wait for me)')))),
     h('div', { class: 'card' },
       h('h3', {}, 'Booth view'),
       h('div', { class: 'kv' },
-        h('label', {}, 'Seconds per line'), numInput(settings.booth.secondsPerLine, async (v) => { await save({ booth: { ...settings.booth, secondsPerLine: Math.max(1, v) } }); sendBooth(); }),
-        h('label', {}, 'Text size'), numInput(settings.booth.fontScale, async (v) => { await save({ booth: { ...settings.booth, fontScale: Math.min(3, Math.max(0.5, v)) } }); sendBooth(); }, { min: 0.5, step: 0.1 })),
+        h('label', {}, 'Seconds per line'), numInput(settings.booth.secondsPerLine, async (v) => { await save({ booth: { ...settings.booth, secondsPerLine: v } }); sendBooth(); }, { max: 30 }),
+        h('label', {}, 'Text size'), numInput(settings.booth.fontScale, async (v) => { await save({ booth: { ...settings.booth, fontScale: v } }); sendBooth(); }, { min: 0.5, max: 3, step: 0.1 })),
       h('div', { class: 'small faint', style: 'margin-top:6px' }, 'The booth follows bar numbers on your lyric lines. Lines without bars scroll on a timer while recording.')),
     h('div', { class: 'card' },
       h('h3', {}, 'Simulator'),
@@ -942,7 +999,7 @@ function setupView() {
   }
   return h('div', { class: 'shell setup' },
     h('div', { class: 'drag', style: 'height:14px', onMousedown: draggable() }),
-    h('div', { class: 'body' }, body),
+    h('div', { class: 'body', 'data-scroll': `setup:${ui.setupStep}` }, body),
     h('div', { class: 'footer' }, footer));
 }
 

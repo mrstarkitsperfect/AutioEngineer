@@ -46,6 +46,9 @@ export function installDevBridge() {
       { id: 'aax:protoolsonly', name: 'Pro Tools Only EQ', format: 'aax', category: 'EQ', status: 'not-supported', reason: 'AAX plugins only load in Pro Tools. FL Studio cannot use this format.' },
     ],
   };
+  for (let i = 1; i <= 30; i++) {
+    fakeScan.plugins.push({ id: `vst3:extra${i}`, name: `Extra Plugin ${String(i).padStart(2, '0')}`, format: 'vst3', category: 'EQ', status: 'works-full', path: `C:/Program Files/Common Files/VST3/Extra Plugin ${i}.vst3`, reason: 'Loaded and ran audio in a sandbox test.' });
+  }
   fakeScan.counts = { 'works-full': 0, 'works-basic': 4, 'not-supported': 1, crashed: 0 };
   window.ae = {
     dev: true,
@@ -82,6 +85,11 @@ export function installDevBridge() {
     bridgeRequest: async (id, order) => {
       const b = devBridges.find((x) => x.id === id);
       if (order.t === 'add') b.chain.push({ slot: `s${b.chain.length + 1}`, name: order.path.split('/').pop().replace('.vst3', ''), vendor: 'FabFilter', params: 412, latency: 0, hasEditor: true, bypass: false });
+      if (order.t === 'move') {
+        const from = b.chain.findIndex((s) => s.slot === order.slot);
+        const [slot] = b.chain.splice(from, 1);
+        b.chain.splice(order.to, 0, slot);
+      }
       if (order.t === 'remove') b.chain = b.chain.filter((s) => s.slot !== order.slot);
       if (order.t === 'bypass') b.chain.find((s) => s.slot === order.slot).bypass = order.on;
       fire('bridge:list', structuredClone(devBridges));
