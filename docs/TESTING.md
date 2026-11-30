@@ -29,7 +29,7 @@ npm start
    - In the **Input** list, click `AutioEngineer to FL`. Set **Controller type** to **AutioEngineer (user)**, click **Enable**, and set **Port** to **200**.
    - In the **Output** list, click `AutioEngineer from FL` and set its **Port** to **200** too.
 4. **Stop FL's record dialog from popping up.** In FL, click the record button once. In the "What would you like to record?" box, choose **Audio, into the playlist as an audio clip** and untick the box that shows the dialog every time. Turn record back off.
-5. In AutioEngineer, click **Test connection**. All three checks should turn green, and the top of the panel shows your FL version in a green pill.
+5. In AutioEngineer, click **Test connection**. All three checks should turn purple, and the top of the panel shows your FL version in a purple pill.
 
 ### If the script isn't answering
 
@@ -60,7 +60,7 @@ Open a beat (or any project). In FL's mixer, pick an insert, set its input to yo
 | Step | Expected |
 |---|---|
 | No insert armed | Panel says "Arm a track to start". Go is greyed out |
-| Arm an insert | Within a second: "Ready when you are" with the insert's name. The round button glows green |
+| Arm an insert | Within a second: "Ready when you are" with the insert's name. The round button glows purple |
 | Disarm it | Goes back to "Arm a track to start" |
 | **One Take It**: set "Start at bar" to 1, press **Go** | FL switches to song mode, jumps to bar 1, turns record on and plays. A marker "AE T1" appears in the playlist. The round button pulses red |
 | Sing, then press Stop in FL (or **Stop** in the panel, or **Ctrl+Alt+S**) | FL stops and record turns off. Panel says "How was that?". It does **not** start again by itself |
@@ -103,10 +103,10 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 |---|---|
 | Plugins tab > **Test plugins** | A progress bar while each VST3 is loaded in its own sandbox. It can take a few minutes the first time. Afterwards plugins show **Works fully** or **Crashed in test**, with a reason. VST2, CLAP and FL stock plugins stay "Works (basic)" |
 | If a plugin pops up a license or sign-in window during the test | It is marked "Froze…". Open it once in FL, then click Test plugins again |
-| Mix tab > **Install the Bridge** | Says which folder it went to |
-| If it went to `...\AppData\Local\Programs\Common\VST3` | In FL: Options > Manage plugins > Plugin search paths, add that folder |
-| FL: Options > Manage plugins > **Find plugins** | "AutioEngineer Bridge" is listed under Effects |
-| Name your vocal insert "Vocal", put AutioEngineer Bridge in one of its slots | The Bridge window says "Connected to the AutioEngineer app" with the insert name. The Mix tab shows "Vocal chain" with a green pill |
+| Mix tab > **Install the Bridge** | Windows asks for admin rights (click Yes). It says it went to `C:\Program Files\Common Files\VST3` |
+| If you click No on the admin prompt | It goes to `...\AppData\Local\Programs\Common\VST3` instead, which FL 21 does not load VST3 plugins from. Click Reinstall and allow it |
+| FL: Options > Manage plugins > **Find plugins** | "AutioEngineer Bridge" is listed with status "ok" and the scan finishes (it must not hang on the Bridge) |
+| Name your vocal insert "Vocal", put AutioEngineer Bridge in one of its slots | The Bridge window says "Connected to the AutioEngineer app" with the insert name. The Mix tab shows "Vocal chain" with a purple pill |
 | Mix tab > Add a plugin (e.g. an EQ) > **Add** | It appears in the chain in the app and in the Bridge window in FL. You hear it on the vocal |
 | **Open** | The plugin's own window opens on top of FL |
 | **On/Off**, the arrows, **✕** | Bypass, reorder and remove work, and FL keeps playing |
@@ -115,7 +115,7 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 
 ## 8. What to send back
 
-- Your FL Studio version (it's in the green pill at the top of the panel).
+- Your FL Studio version (it's in the purple pill at the top of the panel).
 - Which steps didn't match "Expected", and what you saw instead. A screenshot helps.
 - Which punch method worked (part 4).
 - Plugin counts per status, and any plugin whose status looks wrong.

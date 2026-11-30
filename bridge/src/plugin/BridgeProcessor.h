@@ -18,7 +18,8 @@ struct Slot
     juce::String path;
 };
 
-class BridgeProcessor : public juce::AudioProcessor
+class BridgeProcessor : public juce::AudioProcessor,
+                        private juce::Timer
 {
 public:
     BridgeProcessor();
@@ -67,6 +68,7 @@ public:
     std::function<void()> onChainChanged; // the editor listens (message thread)
 
 private:
+    void timerCallback() override;        // starts the link once the host keeps us
     void handle (const juce::var& msg);   // message thread
     void chainChanged();
     void updateLatency();

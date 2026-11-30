@@ -7,7 +7,7 @@ using namespace juce;
 
 namespace
 {
-const Colour bg (0xff0f1014), card (0xff1a1c23), text (0xffeef0f5), muted (0xff8a90a0), green (0xff3ddc97), warn (0xffffb547);
+const Colour bg (0xff0f1014), card (0xff1a1c23), text (0xffeef0f5), muted (0xff8a90a0), accent (0xffa78bfa), warn (0xffffb547);
 
 class SlotRow : public Component
 {
@@ -89,11 +89,11 @@ void BridgeEditor::paint (Graphics& g)
     g.setColour (text);
     g.setFont (FontOptions (20.0f, Font::bold));
     g.drawText ("Autio", 16, 14, 60, 26, Justification::left);
-    g.setColour (green);
+    g.setColour (accent);
     g.drawText ("Engineer Bridge", 66, 14, 220, 26, Justification::left);
 
     const bool on = bridge.linked();
-    g.setColour (on ? green : warn);
+    g.setColour (on ? accent : warn);
     g.fillEllipse (18.0f, 52.0f, 9.0f, 9.0f);
     g.setColour (muted);
     g.setFont (FontOptions (13.0f));

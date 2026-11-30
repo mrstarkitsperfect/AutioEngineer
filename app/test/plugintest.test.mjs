@@ -34,6 +34,8 @@ test('only hostable plugins get tested', () => {
   assert.equal(testable({ path: 'a.component', format: 'au' }, 'darwin'), true);
   assert.equal(parseReport('no json here'), null);
   assert.deepEqual(parseReport('{"ok":true}'), { ok: true });
+  // A plugin's own chatter on stdout, braces included, doesn't hide the report.
+  assert.deepEqual(parseReport('Vendor init {license ok}\n{"ok":true,"name":"X"}\nbye {\n'), { ok: true, name: 'X' });
 });
 
 test('testAll uses the cache and applyTests recounts', async () => {

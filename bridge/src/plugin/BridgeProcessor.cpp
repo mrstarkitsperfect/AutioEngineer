@@ -56,11 +56,21 @@ BridgeProcessor::BridgeProcessor()
             if (auto* self = weak.get()) self->link.send (self->helloJson());
         });
     };
+    // Plugin scanners (FL's Plugin Manager, DAW verify passes) create and drop an instance
+    // within moments. Only open the link once a host has kept us for a little while, so a
+    // scan never starts a network thread inside the scanner.
+    startTimer (2000);
+}
+
+void BridgeProcessor::timerCallback()
+{
+    stopTimer();
     link.start();
 }
 
 BridgeProcessor::~BridgeProcessor()
 {
+    stopTimer();
     link.onMessage = nullptr;
     link.onConnected = nullptr;
     link.stop();
