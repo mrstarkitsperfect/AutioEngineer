@@ -206,6 +206,7 @@ async function startSession() {
     session,
     adapter,
     askAi,
+    ears: { bridges: () => ui.bridges, request: (id, order) => ae.bridgeRequest(id, order), listen: (order) => ae.earsListen(order) },
     lyrics: { get: () => settings.lyricsText, set: setLyricsText },
     setPreRoll: (bars) => setOption('preRollBars', bars),
     onChange: () => render(true),

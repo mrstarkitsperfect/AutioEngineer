@@ -38,7 +38,7 @@ The connection card on the Session tab counts the messages going each way and sa
 
 1. In FL, open **Options > File** and look at **User data folder**. The script must be in `<that folder>\FL Studio\Settings\Hardware\AutioEngineer`. If the app didn't put it there, click **Pick FL's folder** and choose that folder. Then restart FL, because FL only finds new scripts when it starts.
 2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. FL may put the Output `AutioEngineer to FL` on the same port too; that's fine since script 0.1.2, which ignores its own messages coming back.
-3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.3.0 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
+3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.4.0 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
 
 ## 3. First run and overlay
 
@@ -116,7 +116,7 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 
 ## 8. Engineer tab (build 0.4)
 
-Install the FL script again from Settings and restart FL Studio first. This build needs script 0.3.0.
+Install the FL script again from Settings and restart FL Studio first. This build needs script 0.4.0.
 
 Use a copy of a project for this part. Name a few mixer inserts first, such as "Lead Vox", "Double" and "Beat". Keep FL's mixer visible so you can watch it move.
 
@@ -142,21 +142,6 @@ Use a copy of a project for this part. Name a few mixer inserts first, such as "
 
 FL has no way for a script to place patterns on the playlist, so paint them in yourself.
 
-## 9. What to send back
-
-- Your FL Studio version (it's in the purple pill at the top of the panel).
-- Which steps didn't match "Expected", and what you saw instead. A screenshot helps.
-- Which punch method worked (part 4).
-- Plugin counts per status, and any plugin whose status looks wrong.
-- Plugin test counts (Works fully / Crashed in test) and any plugin whose result looks wrong.
-- Whether the take with the Bridge chain came out dry or wet.
-- Engineer tab: any sentence it got wrong or didn't understand (copy it exactly), and whether faders and patterns landed right.
-- Anything that felt slow, confusing or in the way while recording.
-
-## No FL Studio handy?
-
-Settings > **Simulator** turns on a pretend FL Studio. The Session tab gets buttons to arm a track and to "hit stop in FL", so you can try the whole flow.
-
 ## 9. Talking to Autio (build 0.5)
 
 Install the Bridge again (Plugins tab), put it on your vocal insert, and restart FL. Wear headphones: through speakers, the mic hears the beat too.
@@ -173,3 +158,31 @@ Install the Bridge again (Plugins tab), put it on your vocal insert, and restart
 | Settings > **Talk**, **Rap**, **Sing** (12 seconds each) | "Got it." It should now mix the three up less |
 
 If it gets something wrong, note what you said and what it wrote. That is what the next round of training needs.
+
+## 10. Letting Autio hear the song (build 0.5)
+
+Put the AutioEngineer Bridge on your vocal insert, and a second one on the **Master**.
+
+| Do | You should see |
+|---|---|
+| Play the hook and type `listen to my vocal` | "Listening. Let it play.", then about 8 seconds later how loud it is and what stands out, with fixes to approve |
+| Play the hook and type `listen to the mix` | The same for the whole song, with how far the vocal sits under it |
+| Type `take some highs off my vocal`, then `undo` | On FL 21 too: you hear the top come down, then come back. The Bridge does it, so FL's own EQ doesn't move |
+| Stop FL and type `listen to the mix` | It asks you to press play |
+
+It only speaks up about clear problems, so "nothing stands out" on a rough mix is worth telling me about, with what you hear yourself.
+
+## 11. What to send back
+
+- Your FL Studio version (it's in the purple pill at the top of the panel).
+- Which steps didn't match "Expected", and what you saw instead. A screenshot helps.
+- Which punch method worked (part 4).
+- Plugin counts per status, and any plugin whose status looks wrong.
+- Plugin test counts (Works fully / Crashed in test) and any plugin whose result looks wrong.
+- Whether the take with the Bridge chain came out dry or wet.
+- Engineer tab: any sentence it got wrong or didn't understand (copy it exactly), and whether faders and patterns landed right.
+- Anything that felt slow, confusing or in the way while recording.
+
+## No FL Studio handy?
+
+Settings > **Simulator** turns on a pretend FL Studio. The Session tab gets buttons to arm a track and to "hit stop in FL", so you can try the whole flow.

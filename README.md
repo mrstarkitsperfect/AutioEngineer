@@ -14,11 +14,12 @@ This is prototype build 0.5. It controls **FL Studio 2024, 2025 and 2026** on Wi
 - **Lyrics teleprompter**: paste lyrics, tag bars (`@9`), ad-libs and doubles, tap a line to punch it, and open a full-screen booth view.
 - **Engineer tab**: say what you want in your own words to **Autio**, our own AI. Clear asks ("turn the beat way down", "punch me in on the second verse") happen right away. Suggestions ("my vocal feels buried", "check my mix") come back as a plan that waits for **Do it**. Every move is logged with an Undo. Autio runs on your computer: no key, no internet, nothing to pay per question. It can never start a take.
 - **Talking to Autio**: turn on **Talk to Autio** and speak through the mic you record with (the Bridge on your vocal insert picks it up from FL). Say "Autio" or "engineer" first. It tells rapping, singing, talking to it and talking to someone else apart, and stays out of the way for the rest. The sound stays on your computer and is never saved.
+- **Hearing the song**: with the Bridge on a track (or the Master) and the song playing, "listen to my vocal" or "listen to the mix" measures loudness, balance and clipping and offers fixes. The Bridge also has its own EQ, so EQ moves work on FL 21.
 - **Beat patterns**: 12 styles and 8 moods, varied every time, written into empty FL patterns with the sounds already in your Channel Rack. Then "more hats", "make it darker" or "switch up the 808".
 - **Mixer moves**: faders, pan, mute, solo, stereo width, project tempo, and the mixer EQ on FL versions that allow it.
 - **Plugin scan**: VST3, VST2, CLAP and AAX folders plus FL Studio's own plugin list, each with a status (Works fully / Works (basic) / Not supported / Crashed in test), a plain reason, and a toggle to hide it from AutioEngineer.
 
-The Mix tab holds the vocal chain (Bridge plugin). Master is a placeholder. Spoken commands, automatic mixing, suggested comps and Basic mode for other DAWs come next.
+The Mix tab holds the vocal chain (Bridge plugin). Master is a placeholder. Automatic mixing, suggested comps and Basic mode for other DAWs come next.
 
 ## How it works
 

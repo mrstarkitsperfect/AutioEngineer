@@ -61,6 +61,9 @@ public:
     juce::String showEditor (const juce::String& id, bool show);
     juce::var paramsOf (const juce::String& id, juce::String& error);
 
+    // What a control would show at each of these positions, without moving it.
+    juce::var textAt (const juce::String& id, int index, const juce::var& values, juce::String& error);
+
     juce::String setEq (int band, float db, float hz);
     juce::var eqJson() const;
     juce::String listen (const juce::String& point, bool on, int rate);

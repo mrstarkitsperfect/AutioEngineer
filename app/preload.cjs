@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('ae', {
   bridgeRequest: (id, order) => ipcRenderer.invoke('bridge:request', { id, order }),
   installBridge: () => ipcRenderer.invoke('bridge:install'),
   askAi: (request) => ipcRenderer.invoke('ai:ask', request),
+  earsListen: (order) => ipcRenderer.invoke('ears:listen', order),
   voiceStart: (opts) => ipcRenderer.invoke('voice:start', opts),
   voiceStop: () => ipcRenderer.invoke('voice:stop'),
   voiceLesson: (order) => ipcRenderer.invoke('voice:lesson', order),

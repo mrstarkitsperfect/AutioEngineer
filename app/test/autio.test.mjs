@@ -72,7 +72,7 @@ test('suggestions look at the faders', () => {
 test('older FL gets the EQ advice in words instead', () => {
   const a = ask('my vocal sounds muddy', { context: { canEq: false } });
   assert.deepEqual(a.actions, []);
-  assert.match(a.reply, /by hand/);
+  assert.match(a.reply, /by hand/i);
 });
 
 test('nonsense does nothing', () => {

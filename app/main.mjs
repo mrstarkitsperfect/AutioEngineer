@@ -12,6 +12,7 @@ import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDi
 import { testAll, applyTests, testable, cacheKey } from './src/core/plugintest.mjs';
 import { BridgeLink } from './src/core/bridgelink.mjs';
 import { Autio } from './src/core/autio/autio.mjs';
+import { Ears } from './src/core/hearing/ears.mjs';
 import { VoiceHub } from './src/core/voice/hub.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -398,9 +399,12 @@ const voice = new VoiceHub({
   onEvent: (e) => overlay?.webContents.send('voice:event', e),
 });
 
+const ears = new Ears(bridgeLink); // checks a few seconds of what a Bridge hears
+
 function wireIpc() {
   forgetOldKey();
   ipcMain.handle('ai:ask', (_e, request) => askAi(request));
+  ipcMain.handle('ears:listen', (_e, order) => ears.listen(order));
   ipcMain.handle('voice:start', (_e, opts) => voice.start(opts));
   ipcMain.handle('voice:stop', () => voice.stop());
   ipcMain.handle('voice:lesson', (_e, order) => voice.lesson(order));
@@ -484,7 +488,10 @@ app.whenReady().then(async () => {
     overlay?.webContents.send('bridge:list', list);
     voice.askBridges();
   });
-  bridgeLink.onSound = (s) => voice.bridgeSound(s);
+  bridgeLink.onSound = (s) => {
+    voice.bridgeSound(s);
+    ears.sound(s);
+  };
   createOverlay();
   hotkeyInfo = registerHotkeys();
   overlay.webContents.once('did-finish-load', () => setMode(store.get().setupDone ? 'collapsed' : 'setup'));

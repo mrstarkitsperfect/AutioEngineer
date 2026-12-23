@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BridgeLink } from '../src/core/bridgelink.mjs';
+import { Ears } from '../src/core/hearing/ears.mjs';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms = 10000) {
@@ -94,6 +95,10 @@ test('real Bridge: hosts a plugin, sets a control, removes it', { skip: !native 
     const slot = link.list()[0].chain[0].slot;
     assert.equal((await link.request(b.id, { t: 'setParam', slot, index: 0, value: 0.25 })).ok, true);
     assert.equal((await link.request(b.id, { t: 'params', slot })).params[0].value, 0.25);
+    r = await link.request(b.id, { t: 'textAt', slot, index: 0, values: [0, 1] });
+    assert.equal(r.texts.length, 2, r.error);
+    assert.notEqual(r.texts[0], r.texts[1]);
+    assert.equal((await link.request(b.id, { t: 'params', slot })).params[0].value, 0.25, 'reading ahead moves nothing');
     assert.equal((await link.request(b.id, { t: 'bypass', slot, on: true })).ok, true);
     await until(() => link.list()[0]?.chain[0]?.bypass === true);
     assert.equal((await link.request(b.id, { t: 'remove', slot })).ok, true);
@@ -120,6 +125,13 @@ test('real Bridge: hosts a plugin, sets a control, removes it', { skip: !native 
     await wait(700);
     assert.ok(Math.abs(level(last.out) / flat - 2) < 0.15, `EQ changed it ${level(last.out) / flat} times`);
     assert.equal((await link.request(b.id, { t: 'eq', band: 7, db: 1 })).ok, false);
+
+    // And the app can measure what it hears: the tone is at -20 dB, now 6 dB up.
+    const ears = new Ears(link);
+    link.onSound = (s) => ears.sound(s);
+    const { ok, heard, error } = await ears.listen({ ids: [b.id], seconds: 1.5, patience: 8 });
+    assert.equal(ok, true, error);
+    assert.ok(Math.abs(heard[b.id].peak + 14) < 1, `peak ${heard[b.id].peak}`);
   } finally {
     child.kill();
     link.stop();

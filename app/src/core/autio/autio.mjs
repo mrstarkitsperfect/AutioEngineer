@@ -49,7 +49,9 @@ export class Autio {
     return { moves: moves.filter((m) => m.length), sure: got.sure };
   }
 
-  // context: { mixer: [{ name, db, pan, muted }], armed: [names], tempo, canEq }
+  // context: { mixer: [{ name, db, pan, muted }], armed: [names], tempo, playing, canEq, bridges: [names] }
+  //   canEq: the mixer's own EQ can be turned. bridges: tracks with a Bridge, which can be
+  //   heard and EQ'd whatever the FL version.
   // recent: the last mixer moves made or suggested. beat: the last beat action.
   // direct: true when the artist plainly asked for exactly these moves.
   ask({ text, context = {}, recent = [], beat = null }) {
@@ -76,7 +78,9 @@ export class Autio {
 class Work {
   constructor({ text, mixer, context, recent, beat }) {
     Object.assign(this, { text, mixer, context, recent, beat });
-    this.canEq = context.canEq !== false;
+    this.eqAnywhere = context.canEq !== false;
+    this.bridged = new Set(context.bridges || []);
+    this.listen = null; // 'mix' or a track name, when the answer needs a listen first
     this.says = [];
     this.actions = [];
     this.direct = true;
@@ -87,6 +91,7 @@ class Work {
     const reply = [...new Set(this.says)].join(' ') || (this.actions.length && !this.direct ? 'Here is what I would do.' : '');
     const out = { reply, actions: this.actions, direct: this.direct && this.actions.length > 0 };
     if (this.control && !this.actions.length) out.control = this.control;
+    if (this.listen && !this.actions.length) out.listen = this.listen;
     return out;
   }
 
@@ -109,6 +114,10 @@ class Work {
     const clean = String(said).trim().replace(/^(the|my|that|this|those|these|all the|one)\s+/i, '').replace(/^(all the|the|my)\s+/i, '');
     return findTrack(this.mixer, clean, armed);
   }
+
+  canEq(t) { return Boolean(t) && (this.eqAnywhere || this.bridged.has(t.name)); }
+
+  byHand(t, db, hz) { return `Your FL version doesn't let me turn its EQ. Put the AutioEngineer Bridge on ${t.name} and I can turn it there. By hand: open Fruity Parametric EQ 2 and ${db < 0 ? 'cut' : 'add'} about ${Math.abs(db)} dB around ${hz} Hz.`; }
 
   // The track a move is about. Says why and returns null when there isn't one.
   track(ref) {
@@ -161,11 +170,11 @@ class Work {
     const key = band?.toLowerCase();
     const amount = typeof size === 'object' ? toNumber(size.said) : { SMALL: 1.5, MED: 3, BIG: 6 }[size] ?? 3;
     if (!EQ_BANDS[key] || !amount) return;
-    if (!this.eq(t, key, way === 'DOWN' ? -amount : amount, null, true)) this.say(`Your FL version doesn't let me turn the EQ. On ${t.name}, open Fruity Parametric EQ 2 and ${way === 'DOWN' ? 'cut' : 'add'} ${amount} dB around ${EQ_BANDS[key].hz} Hz.`);
+    if (!this.eq(t, key, way === 'DOWN' ? -amount : amount, null, true)) this.say(this.byHand(t, way === 'DOWN' ? -amount : amount, EQ_BANDS[key].hz));
   }
 
   eq(t, band, db, hz = null, direct = false) {
-    if (!this.canEq) return false;
+    if (!this.canEq(t)) return false;
     const action = { type: 'eq', track: t.name, band, db, hz: hz || EQ_BANDS[band].hz };
     if (direct) this.add(action);
     else this.suggest(action);
@@ -302,7 +311,7 @@ class Work {
     if (ref && !named && ref.said && !this.find(ref.said).track && !['BURIED', 'LATENCY', 'NOISE', 'PITCHY', 'OFFTIME'].includes(problem)) this.say(this.find(ref.said).error);
     const t = named || lead;
     const vol = (track, db) => track && this.suggest({ type: 'volume', track: track.name, db });
-    const eq = (track, band, db, hz) => track && (this.eq(track, band, db, hz) || this.say(`Your FL version doesn't let me turn the EQ, so do this one by hand: on ${track.name}, ${db < 0 ? 'cut' : 'add'} about ${Math.abs(db)} dB around ${hz || EQ_BANDS[band].hz} Hz.`));
+    const eq = (track, band, db, hz) => track && (this.eq(track, band, db, hz) || this.say(this.byHand(track, db, hz || EQ_BANDS[band].hz)));
     switch (problem) {
       case 'BURIED': {
         if (!t) break;
@@ -346,7 +355,7 @@ class Work {
         if (!x) break;
         this.say(`I'd tighten the low end on ${x.name}.`);
         eq(x, 'low', -3, LOWISH.test(x.name) ? 80 : 150);
-        if (LOWISH.test(x.name) && !this.canEq) vol(x, -1.5);
+        if (LOWISH.test(x.name) && !this.canEq(x)) vol(x, -1.5);
         break;
       }
       case 'CLIP': {
@@ -356,7 +365,7 @@ class Work {
         break;
       }
       case 'SIBILANT':
-        if (t && this.canEq) { this.say(`I can take a little off the top of ${t.name} for now.`); eq(t, 'high', -2, 7000); }
+        if (this.canEq(t)) { this.say(`I can take a little off the top of ${t.name} for now.`); eq(t, 'high', -2, 7000); }
         break;
       case 'EMPTY':
       case 'NARROW': {
@@ -387,10 +396,11 @@ class Work {
         break;
       case 'WEAK': {
         const hits = named ? [named] : this.mixer.filter((m) => /kick|snare|clap|drum/i.test(m.name)).slice(0, 3);
-        if (hits.length) { this.say(`I'd push ${listText(hits.map((m) => m.name))} forward.`); hits.forEach((m) => vol(m, 1.5)); if (named && this.canEq) eq(named, 'high', 2, 4000); }
+        if (hits.length) { this.say(`I'd push ${listText(hits.map((m) => m.name))} forward.`); hits.forEach((m) => vol(m, 1.5)); if (this.canEq(named)) eq(named, 'high', 2, 4000); }
         break;
       }
       case 'GENERIC':
+        if (this.context.playing && this.bridged.size) { this.listen = this.bridged.has(this.mixer[0]?.name) ? 'mix' : this.whatToHear(); return; }
         this.review(lead, beat);
         return;
       default: // DRY, PITCHY, OFFTIME, NOISE, LATENCY, UNEVEN: advice only
@@ -415,11 +425,11 @@ class Work {
       const middle = soft.filter((t) => Math.abs(t.pan || 0) < 10).slice(0, 4);
       if (middle.length) { notes.push(`${listText(middle.map((t) => t.name))} can move off the center`); middle.forEach((t, i) => this.suggest({ type: 'pan', track: t.name, pan: (i % 2 ? 1 : -1) * 40 })); }
       if (beat && beat !== lead && beat.db > lead.db - 1) { notes.push(`${beat.name} is level with the vocal, so I'd ease it back`); this.suggest({ type: 'volume', track: beat.name, db: -2 }); }
-      if (this.canEq) { notes.push(`${lead.name} can lose some mud`); this.eq(lead, 'mid', -2, 300); }
+      if (this.canEq(lead) && !this.bridged.size) { notes.push(`${lead.name} can lose some mud`); this.eq(lead, 'mid', -2, 300); }
     }
     if (notes.length) this.say(`Looking at your board: ${notes.join('; ')}.`);
     else this.say('Your faders look balanced.');
-    this.say('I see faders, not sound, so check each one by ear and undo what you don\'t like.');
+    this.say(this.bridged.size ? 'That\'s from the faders. Play the song and say "listen to the mix", and I\'ll check the sound too.' : 'I see faders, not sound, so check each one by ear and undo what you don\'t like.');
   }
 
   // ---- talking ------------------------------------------------------------------
@@ -438,7 +448,20 @@ class Work {
     } else this.say('Everything I do is listed under "What I changed" at the bottom of this tab. Say "undo" to take the last one back.');
   }
 
-  onCANT(what) { this.say(CANT[what] || CANT.PLUGIN); }
+  onCANT(what) {
+    if (what === 'HEAR' && this.bridged.size) { this.listen = this.whatToHear(); return; }
+    this.say(CANT[what] || CANT.PLUGIN);
+  }
+
+  // "How does my vocal sound?", "listen to the mix": which one do they mean?
+  whatToHear() {
+    if (/\b(mix|song|master|everything|whole|track)\b/i.test(this.text)) return 'mix';
+    const said = this.mixer.find((t) => t.index && this.text.toLowerCase().includes(t.name.toLowerCase()));
+    if (said) return said.name;
+    if (/\b(beat|instrumental)\b/i.test(this.text) && this.beatTrack()) return this.beatTrack().name;
+    const lead = this.lead();
+    return lead && this.bridged.has(lead.name) ? lead.name : 'mix';
+  }
 
   onLYRICS() { this.say(LYRICS); }
 

@@ -42,6 +42,13 @@ class FakeFL:
         self.pattern = 1
         self.pattern_names = {1: "Melody"}
         self.grid = {}  # (pattern, channel, step) -> {param: value}
+        self.plugs = {(3, 0): ("Vintage Comp", [  # (mixer track, slot) -> name, [[control, position, reading], ...]
+            ["Threshold", 1.0, lambda v: "%.1f dB" % (v * 60 - 60)],
+            ["", 0.0, lambda v: ""],
+            ["Attack", 0.5, lambda v: "%.2f ms" % (100 * 0.001 ** v)],  # turns down as it goes up
+            ["Mystery", 0.5, lambda v: ""],
+            ["Ratio", 0.0, lambda v: "%.1f:1" % (1 + 19 * v)],
+        ])}
         self.stuck_empty = False  # findFirstNextEmptyPat that stays where it is
 
     def db(self, i):
@@ -142,6 +149,15 @@ class FakeFL:
                 "getGridBit": lambda i, step: (fl.pattern, i, step) in fl.grid,
                 "setGridBit": fl.set_bit,
                 "setStepParameterByIndex": lambda i, pat, step, param, v: fl.grid[(pat, i, step)].__setitem__(param, v),
+            },
+            "plugins": {
+                "isValid": lambda i, s=-1: (i, s) in fl.plugs,
+                "getPluginName": lambda i, s=-1: fl.plugs[(i, s)][0],
+                "getParamCount": lambda i, s=-1: 4240,
+                "getParamName": lambda p, i, s=-1: fl.plugs[(i, s)][1][p][0] if p < len(fl.plugs[(i, s)][1]) else "",
+                "getParamValue": lambda p, i, s=-1: fl.plugs[(i, s)][1][p][1],
+                "setParamValue": lambda v, p, i, s=-1: fl.plugs[(i, s)][1][p].__setitem__(1, v),
+                "getParamValueString": lambda p, i, s=-1: fl.plugs[(i, s)][1][p][2](fl.plugs[(i, s)][1][p][1]),
             },
             "patterns": {
                 "patternNumber": lambda: fl.pattern,
@@ -322,6 +338,41 @@ class BridgeTests(unittest.TestCase):
         sys.modules["transport"].setSongPos = None  # simulate an API change
         self.send("pos|ticks=10")
         self.assertTrue(any(m.startswith("error|") for m in messages(self.fl)))
+
+    # -- plugins ---------------------------------------------------------------
+
+    def turn(self, param, name, how):
+        return self.did("turnknob|id=1|index=3|slot=0|plugin=Vintage Comp|param=%d|name=%s|%s" % (param, name, how))
+
+    def test_plugins_and_their_controls_are_listed(self):
+        self.send("getplugins")
+        _, f = self.script.decode([m for m in messages(self.fl) if m.startswith("plugins|")][0])
+        self.assertEqual(f["i00"], "3:0:Vintage Comp")
+        r = self.did("knobs|id=1|index=3|slot=0|plugin=Vintage Comp|from=0")
+        self.assertEqual(r["k00"], "0:1.00000:0.0 dB:Threshold")
+        self.assertEqual(r["k03"], "4:0.00000:1.0 1:Ratio")
+        self.assertEqual(r["next"], "-1")
+        self.assertEqual(self.did("knobs|id=1|index=3|slot=0|plugin=Other|from=0")["ok"], "0")
+
+    def test_a_plugin_control_goes_to_the_number_asked_for(self):
+        self.assertEqual(self.turn(0, "Threshold", "goal=-18")["now"], "-18.0 dB")
+        self.assertEqual(self.turn(4, "Ratio", "goal=4")["now"], "4.0 1".replace(" ", ":"))
+        r = self.turn(2, "Attack", "goal=10")
+        self.assertAlmostEqual(self.script.reading(r["now"]), 10, delta=0.2)
+        self.turn(2, "Attack", "value=" + r["prev"])
+        self.assertAlmostEqual(self.fl.plugs[(3, 0)][1][2][1], 0.5, places=4)
+
+    def test_a_control_without_readings_or_out_of_reach_is_put_back(self):
+        self.assertEqual(self.turn(3, "Mystery", "goal=3")["ok"], "0")
+        self.assertEqual(self.fl.plugs[(3, 0)][1][3][1], 0.5)
+        self.assertIn("1 to 20", self.turn(4, "Ratio", "goal=90")["message"])
+        self.assertEqual(self.fl.plugs[(3, 0)][1][4][1], 0.0)
+        self.assertEqual(self.turn(3, "Mystery", "by=0.1")["value"], "0.600000")
+        self.assertEqual(self.turn(3, "Threshold", "by=0.1")["ok"], "0")
+
+    def test_readings(self):
+        for text, want in (("1.2 kHz", 1200), ("0.5 s", 500), ("-inf dB", -200), ("4.0:1", 4), ("35 %", 35), ("On", None), ("-3,5 dB", -3.5)):
+            self.assertEqual(self.script.reading(text), want, text)
 
     # -- mixer and patterns --------------------------------------------------
 

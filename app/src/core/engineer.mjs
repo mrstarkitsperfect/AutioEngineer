@@ -9,6 +9,8 @@
 import { cleanAction, describeAction, dbText, panText, widthText, EQ_BANDS } from './actions.mjs';
 import { mapRoles, ROLES } from './beats.mjs';
 import { parseCommand, EXAMPLES } from './commands.mjs';
+import { balance, judge, levels } from './hearing/opinion.mjs';
+import { worst } from './hearing/measure.mjs';
 import { findTrack } from './tracks.mjs';
 
 const CONTROL = new Set(['go', 'stop', 'redo', 'keep', 'double', 'undo', 'playbeat']);
@@ -16,6 +18,9 @@ const KEEP_MESSAGES = 60;
 const EQ_API = 35; // FL scripting version that can turn the mixer EQ (EQ_API in the FL script)
 const MIXER_MOVES = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width']);
 const AI_CONTROLS = new Set(['undo', 'playbeat']); // the only buttons Autio may press
+const VOCAL_TRACK = /vox|vocal|voice|\blead\b|\bmic\b|ad.?lib|double|dbl|harmon|\bbg/i;
+const EQ_LIMIT = 18; // what the Bridge's EQ goes to, in dB
+const BUILD_UP = { low: [80, 250], mid: [200, 600], high: [2000, 9000] }; // where to look for the spot a cut should hit
 const YES = /^(yes|yeah|yep|yup|yes please|do it|do that|go ahead|sure|ok do it|okay do it|bet)[.! ]*$/i;
 const NO = /^(no|nah|nope|no thanks|skip it|don't|dont)[.! ]*$/i;
 
@@ -26,12 +31,14 @@ const sectionKey = (s) => {
 };
 
 export class Engineer {
+  // ears: { bridges(): [{ id, track, eq, hears }], request(id, order), listen({ ids, seconds, patience }) }
   // lyrics: { get(): text, set(text) }   askAi: async ({ text, context, recent, beat }) => { reply, actions, direct, control }
-  constructor({ session, adapter, lyrics, askAi = null, setPreRoll = null, onChange = () => {} }) {
+  constructor({ session, adapter, lyrics, askAi = null, ears = null, setPreRoll = null, onChange = () => {} }) {
     this.session = session;
     this.adapter = adapter;
     this.lyrics = lyrics;
     this.askAi = askAi;
+    this.ears = ears;
     this.setPreRoll = setPreRoll || ((bars) => session.setOptions({ preRollBars: bars }));
     this.onChange = onChange;
     this.messages = []; // { id, from: 'me' | 'ae', text, plan?: [{ action, text }], planState?, bad? }
@@ -118,6 +125,11 @@ export class Engineer {
         await this.run(moves, answer.reply);
         return;
       }
+      if (!moves.length && answer.listen) {
+        await this.listen(answer.listen);
+        return;
+      }
+      if (!answer.direct) await this.aim(moves);
       this.remember(moves);
       const plan = moves.map((action) => ({ action, text: describeAction(action) }));
       this.say('ae', answer.reply || 'Here is the plan.', plan.length ? { plan, planState: 'waiting' } : {});
@@ -166,6 +178,7 @@ export class Engineer {
     return {
       connected: s.daw.connected,
       tempo: s.daw.tempo || null,
+      playing: Boolean(s.daw.playing),
       style: s.style,
       punch: s.punch,
       takeStartBar: s.takeStartBar,
@@ -173,7 +186,69 @@ export class Engineer {
       mixer: tracks.map((t) => ({ name: t.name, db: t.db, pan: Math.round(t.pan * 100), muted: t.muted })),
       channelRack: channels.map((c) => c.name),
       canEq: !(s.daw.api < EQ_API),
+      bridges: tracks.filter((t) => this.bridgeOn(t)?.hears).map((t) => t.name),
     };
+  }
+
+  // ---- hearing ----------------------------------------------------------------
+
+  // The Bridge sitting on a mixer track, if any. FL doesn't always tell a plugin which track
+  // it is on, so a lone unnamed one counts as the vocal's.
+  bridgeOn(track) {
+    const list = this.ears?.bridges() || [];
+    const key = (x) => String(x || '').trim().toLowerCase();
+    const named = list.find((b) => key(b.track) === key(track.name) || (track.index === 0 && key(b.track) === 'master'));
+    if (named) return named;
+    const nameless = list.filter((b) => !b.track);
+    const lead = VOCAL_TRACK.test(track.name) && !/ad.?lib|double|dbl|harmon|\bbg/i.test(track.name);
+    return nameless.length === 1 && lead ? nameless[0] : null;
+  }
+
+  // Listen for a few seconds, say what stands out, and offer the fixes as a plan.
+  async listen(what) {
+    const tracks = await this.adapter.list('tracks');
+    const master = tracks.find((t) => t.index === 0);
+    const lead = findTrack(tracks, 'vocal', this.session.daw.armed).track;
+    const track = what === 'mix' ? master : tracks.find((t) => t.name === what);
+    const bridge = track && this.bridgeOn(track);
+    if (!bridge) throw new Error(`I can't hear ${what === 'mix' ? 'the whole song' : what} yet. Put the AutioEngineer Bridge on ${what === 'mix' ? 'the Master' : what} in FL, then ask me again.`);
+    const leadBridge = what === 'mix' && lead ? this.bridgeOn(lead) : null;
+    this.say('ae', this.session.daw.playing ? 'Listening. Let it play.' : 'Listening. Press play on the part you want me to check.');
+    const { ok, error, heard } = await this.ears.listen({ ids: [bridge.id, leadBridge?.id].filter(Boolean) });
+    if (!ok) throw new Error(error);
+    const m = heard[bridge.id];
+    if (!m.heard) throw new Error(`I didn't hear anything on ${track.name}. Press play on a part where it's loud, then ask me again.`);
+    const kind = what === 'mix' ? 'mix' : VOCAL_TRACK.test(track.name) ? 'vocal' : 'mix';
+    const found = judge(m, kind).map((f) => ({ ...f, on: track.name }));
+    const voice = leadBridge && heard[leadBridge.id];
+    if (voice?.heard) {
+      // The Bridge hears the insert before its fader.
+      const b = balance(voice.lufs + (lead.db || 0), m.lufs);
+      if (b) found.unshift({ ...b, on: lead.name });
+    }
+    const moves = found.filter((f) => f.move).map((f) => cleanAction({ ...f.move, track: f.on })).filter(Boolean).slice(0, 4);
+    const text = [
+      `I listened to ${what === 'mix' ? 'the song' : track.name} for ${Math.round(m.seconds)} seconds.`,
+      what !== 'mix' || !voice?.heard ? '' : `The vocal is about ${Math.round(m.lufs - voice.lufs - (lead.db || 0))} dB under it.`,
+      kind === 'mix' && what !== 'mix' ? '' : levels(m, kind),
+      found.length ? `What stands out: ${found.map((f) => f.say).join('; ')}.` : 'Nothing stands out as wrong. From here it\'s taste.',
+    ].filter(Boolean).join(' ');
+    this.remember(moves);
+    this.say('ae', text, moves.length ? { plan: moves.map((action) => ({ action, text: describeAction(action) })), planState: 'waiting' } : {});
+  }
+
+  // Before suggesting an EQ cut, listen for where the build-up really is.
+  async aim(moves) {
+    if (!this.ears || !this.session.daw.playing) return;
+    const tracks = await this.adapter.list('tracks');
+    for (const a of moves.filter((x) => x.type === 'eq' && x.db < 0)) {
+      const track = tracks.find((t) => t.name === a.track);
+      const bridge = track && this.bridgeOn(track);
+      if (!bridge?.hears) continue;
+      const { ok, heard } = await this.ears.listen({ ids: [bridge.id], seconds: 3, patience: 6 });
+      const m = ok && heard[bridge.id];
+      if (m?.heard) a.hz = worst(m, ...BUILD_UP[a.band]);
+    }
   }
 
   // ---- carrying moves out -------------------------------------------------------
@@ -340,9 +415,27 @@ export class Engineer {
   async do_eq({ track, band, db, hz }) {
     const t = await this.target(track);
     const b = EQ_BANDS[band].band;
+    const bridge = this.bridgeOn({ index: t.track, name: t.name });
+    if (bridge?.eq) return this.bridgeEq(t.name, bridge, b, db, hz);
+    if (this.session.daw.api < EQ_API) throw new Error(`Your FL version doesn't let me turn its EQ. Put the AutioEngineer Bridge on ${t.name} and I can.`);
     const r = await this.adapter.order('seteq', { ...t, band: b, db, hz });
     const text = `${t.name} EQ ${dbText(db)} around ${r.hz} Hz`;
     this.record(text, () => this.adapter.order('puteq', { ...t, band: b, gain: r.prevgain, freq: r.prevfreq }));
+    return `${text}.`;
+  }
+
+  // The Bridge has an EQ of its own, so this works on every FL version.
+  async bridgeEq(name, bridge, band, db, hz) {
+    const send = async (order) => {
+      const r = await this.ears.request(bridge.id, order);
+      if (!r.ok) throw new Error(r.error);
+      return r;
+    };
+    const was = (await send({ t: 'getEq' })).eq[band];
+    const to = Math.max(-EQ_LIMIT, Math.min(EQ_LIMIT, was.db + db));
+    await send({ t: 'eq', band, db: to, hz });
+    const text = `${name} EQ ${dbText(db)} around ${hz} Hz${was.db ? `, now ${dbText(to)}` : ''}`;
+    this.record(text, () => send({ t: 'eq', band, db: was.db, hz: was.hz }));
     return `${text}.`;
   }
 

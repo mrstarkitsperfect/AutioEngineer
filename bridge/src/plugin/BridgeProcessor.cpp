@@ -295,6 +295,18 @@ var BridgeProcessor::paramsOf (const String& id, String& error)
     return out;
 }
 
+var BridgeProcessor::textAt (const String& id, int index, const var& values, String& error)
+{
+    Array<var> out;
+    auto* s = find (id);
+    if (s == nullptr) error = "No plugin with that id in the chain.";
+    else if (! isPositiveAndBelow (index, s->plugin->getParameters().size())) error = "No parameter " + String (index) + ".";
+    else if (auto* list = values.getArray())
+        for (int i = 0; i < jmin (64, list->size()); ++i)
+            out.add (s->plugin->getParameters()[index]->getText (jlimit (0.0f, 1.0f, (float) (double) list->getReference (i)), 64));
+    return out;
+}
+
 void BridgeProcessor::closeWindow (const String& id)
 {
     windows.erase (id);
@@ -443,6 +455,7 @@ void BridgeProcessor::handle (const var& msg)
     else if (t == "bypass") error = setBypass (slot, (bool) msg.getProperty ("on", true));
     else if (t == "setParam") error = setParam (slot, (int) msg.getProperty ("index", -1), (float) (double) msg.getProperty ("value", 0.0));
     else if (t == "params") reply->setProperty ("params", paramsOf (slot, error));
+    else if (t == "textAt") reply->setProperty ("texts", textAt (slot, (int) msg.getProperty ("index", -1), msg["values"], error));
     else if (t == "show") error = showEditor (slot, (bool) msg.getProperty ("on", true));
     else if (t == "listen") error = listen (msg.getProperty ("point", "in").toString(), (bool) msg.getProperty ("on", true), (int) msg.getProperty ("rate", 0));
     else if (t == "eq")

@@ -61,7 +61,7 @@ export class Requests {
       else w.reject(new Error(fields.message || 'FL Studio could not do that.'));
       return true;
     }
-    if (type !== 'tracks' && type !== 'channels') return false;
+    if (!LISTS[type]) return false;
     const w = this.waiting.get(type);
     if (!w) return true;
     const part = Number(fields.part);
@@ -70,10 +70,22 @@ export class Requests {
     w.parts[part] = Object.keys(fields).filter((k) => /^i\d+$/.test(k)).sort().map((k) => fields[k]);
     if (w.parts.filter(Boolean).length === Number(fields.parts)) {
       const items = w.parts.flat();
-      this.take(type).resolve(items.map(type === 'tracks' ? parseTrack : parseChannel));
+      this.take(type).resolve(items.map(LISTS[type]));
     }
     return true;
   }
+}
+
+// "3:0:Vintage Comp": mixer track or channel, slot (-1 in the Channel Rack), name
+export function parsePlugin(text) {
+  const [index, slot, ...name] = text.split(':');
+  return { index: Number(index), slot: Number(slot), name: name.join(':') };
+}
+
+// "4:0.15789:4.0 dB:Ratio": number, position, what the plugin shows, name
+export function parseKnob(text) {
+  const [index, value, shown, ...name] = text.split(':');
+  return { index: Number(index), value: Number(value), text: shown.trim(), name: name.join(':') };
 }
 
 // "3:-1.5:0.20:0:Lead Vox" (names may hold colons)
@@ -86,3 +98,5 @@ export function parseChannel(text) {
   const [index, type, ...name] = text.split(':');
   return { index: Number(index), type: Number(type), name: name.join(':') };
 }
+
+const LISTS = { tracks: parseTrack, channels: parseChannel, plugins: parsePlugin };

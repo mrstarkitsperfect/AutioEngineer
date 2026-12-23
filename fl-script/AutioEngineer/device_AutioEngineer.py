@@ -21,6 +21,7 @@ Message format (both directions), inside F0 7D 41 45 ... F7:
 """
 
 import math
+import re
 
 import device
 import transport
@@ -32,7 +33,12 @@ import general
 import ui
 import arrangement
 
-SCRIPT_VERSION = "0.3.0"
+try:
+    import plugins
+except ImportError:  # very old FL Studio
+    plugins = None
+
+SCRIPT_VERSION = "0.4.0"
 EQ_API = 35  # first scripting version with the mixer EQ
 HEADER = bytes([0xF0, 0x7D, 0x41, 0x45])  # 7D = non-commercial ID, "AE"
 FOOTER = bytes([0xF7])
@@ -46,12 +52,14 @@ HEARTBEAT_EVERY_IDLES = 50  # send full state about once a second anyway
 # Messages this script sends. FL often puts the "AutioEngineer to FL" output on the
 # same port as the input, so our own messages can come straight back to us. Answering
 # them would loop forever and freeze FL, so they are ignored.
-OWN_TYPES = ("state", "done", "bye", "error", "tracks", "channels", "did")
+OWN_TYPES = ("state", "done", "bye", "error", "tracks", "channels", "plugins", "did")
 
 STEPS_PER_PATTERN = 16  # one bar in the step sequencer
 STEP_PITCH = 0          # midi.pPitch
 STEP_VELOCITY = 1       # midi.pVelocity
 DONT_PROMPT_NAME = 2    # midi.FFNEP_DontPromptName
+KNOB_CHUNK = 16         # plugin controls per message
+KNOB_LAST = 4096        # past this, FL lists MIDI messages instead of a VST's controls
 LIST_CHUNK = 12         # names per message, so one SysEx never gets huge
 
 
@@ -122,6 +130,22 @@ def home_in(put, read, want):
             low = middle
         else:
             high = middle
+
+
+READING = re.compile(r"([-+]?\d+(?:[.,]\d+)?)\s*(khz|hz|k|ms|sec|s|db|%)?(?![a-z])", re.I)
+
+
+def reading(text):
+    """The number a plugin shows: "1.2 kHz" -> 1200, "0.5 s" -> 500, "4.0:1" -> 4; or None."""
+    text = str(text)
+    if re.search(r"-\s*(inf|oo)", text, re.I):
+        return -200.0
+    m = READING.search(text)
+    if not m:
+        return None
+    number = float(m.group(1).replace(",", "."))
+    unit = (m.group(2) or "").lower()
+    return number * 1000 if unit in ("khz", "k", "s", "sec") else number
 
 
 def parse_hits(text):
@@ -274,6 +298,8 @@ class Bridge:
             self.send_tracks()
         elif msg_type == "getchannels":
             self.send_channels()
+        elif msg_type == "getplugins":
+            self.send_plugins()
         elif msg_type in ORDERS:
             self.run_order(msg_type, f)
         self.send_state()
@@ -323,6 +349,94 @@ class Bridge:
             kind = safe(lambda: channels.getChannelType(index), 0)
             items.append("%d:%d:%s" % (index, kind, safe(lambda: channels.getChannelName(index), "") or ""))
         self.send_list("channels", items)
+
+    def send_plugins(self):
+        """Every plugin that is loaded: on the mixer (slot 0-9) and in the Channel Rack (slot -1)."""
+        items = []
+        if plugins:
+            for index in range(safe(mixer.trackCount, 0) or 0):
+                for slot in range(10):
+                    if safe(lambda: plugins.isValid(index, slot), False):
+                        items.append("%d:%d:%s" % (index, slot, safe(lambda: plugins.getPluginName(index, slot), "") or ""))
+            for index in range(safe(channels.channelCount, 0) or 0):
+                if safe(lambda: plugins.isValid(index, -1), False):
+                    items.append("%d:-1:%s" % (index, safe(lambda: plugins.getPluginName(index, -1), "") or ""))
+        self.send_list("plugins", items)
+
+    def plugin_arg(self, f):
+        if not plugins:
+            raise Refused("This FL Studio version doesn't let me reach plugins.")
+        index, slot = to_int(f.get("index"), -1), to_int(f.get("slot"), -1)
+        if index < 0 or not plugins.isValid(index, slot) or clean(plugins.getPluginName(index, slot)) != f.get("plugin"):
+            raise Refused("That plugin isn't where it was. Try again.")
+        return index, slot
+
+    def order_knobs(self, f):
+        """Names, positions and readings of a plugin's controls, a few at a time."""
+        index, slot = self.plugin_arg(f)
+        count = min(KNOB_LAST, plugins.getParamCount(index, slot))
+        at, blanks, out = max(0, to_int(f.get("from"))), 0, {}
+        while at < count and len(out) < KNOB_CHUNK and blanks < 100:
+            name = safe(lambda: plugins.getParamName(at, index, slot), "") or ""
+            if name.strip():
+                blanks = 0
+                shown = str(self.shown(at, index, slot)).replace(":", " ")
+                out["k%02d" % len(out)] = "%d:%.5f:%s:%s" % (at, plugins.getParamValue(at, index, slot), shown, name)
+            else:
+                blanks += 1
+            at += 1
+        out["next"] = at if at < count and blanks < 100 else -1
+        return out
+
+    def shown(self, param, index, slot):
+        return safe(lambda: plugins.getParamValueString(param, index, slot), "") or ""
+
+    def order_turnknob(self, f):
+        """Turn one plugin control: to a position (value), by an amount (by), or to a reading (goal)."""
+        index, slot = self.plugin_arg(f)
+        param = to_int(f.get("param"), -1)
+        if not 0 <= param < plugins.getParamCount(index, slot) or clean(plugins.getParamName(param, index, slot)) != f.get("name"):
+            raise Refused("That plugin's controls changed. Try again.")
+        before, was = plugins.getParamValue(param, index, slot), self.shown(param, index, slot)
+
+        def put(v):
+            plugins.setParamValue(min(1.0, max(0.0, v)), param, index, slot)
+
+        def read():
+            return reading(self.shown(param, index, slot))
+
+        if "goal" in f:
+            goal = to_float(f.get("goal"))
+            put(0.0)
+            low = read()
+            put(1.0)
+            high = read()
+            if low is None or high is None or low == high:
+                put(before)
+                raise Refused("That plugin doesn't show me its numbers, so I can only turn it up or down.")
+            a, b, best = 0.0, 1.0, (abs(low - goal), 0.0)
+            best = min(best, (abs(high - goal), 1.0))
+            for _ in range(18):
+                middle = (a + b) / 2
+                put(middle)
+                now = read()
+                if now is None:
+                    break
+                best = min(best, (abs(now - goal), middle))
+                if (now < goal) == (high > low):
+                    a = middle
+                else:
+                    b = middle
+            if best[0] > max(1.0, abs(goal) * 0.15):
+                put(before)
+                raise Refused("It only goes from %g to %g." % (min(low, high), max(low, high)))
+            put(best[1])
+        elif "by" in f:
+            put(before + to_float(f.get("by")))
+        else:
+            put(to_float(f.get("value"), before))
+        return {"prev": "%.6f" % before, "was": was, "value": "%.6f" % plugins.getParamValue(param, index, slot),
+                "now": self.shown(param, index, slot)}
 
     def track_arg(self, f):
         index = to_int(f.get("track"), -1)
@@ -631,6 +745,8 @@ ORDERS = {
     "setsolo": Bridge.order_setsolo,
     "settempo": Bridge.order_settempo,
     "setwidth": Bridge.order_setwidth,
+    "knobs": Bridge.order_knobs,
+    "turnknob": Bridge.order_turnknob,
     "seteq": Bridge.order_seteq,
     "puteq": Bridge.order_puteq,
     "newpattern": Bridge.order_newpattern,
