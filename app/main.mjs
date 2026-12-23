@@ -1,5 +1,5 @@
 // AutioEngineer desktop app: Electron main process.
-import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog, desktopCapturer, net, utilityProcess } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -9,9 +9,12 @@ import { SettingsStore } from './src/core/settings.mjs';
 import { detectInstalled } from './src/core/daws.mjs';
 import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
 import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDir } from './src/core/flpaths.mjs';
+import { broken, diagnose, pick } from './src/core/pluginfix.mjs';
 import { testAll, applyTests, testable, cacheKey } from './src/core/plugintest.mjs';
 import { BridgeLink } from './src/core/bridgelink.mjs';
 import { Autio } from './src/core/autio/autio.mjs';
+import { Pen } from './src/core/writer/pen.mjs';
+import { Reader } from './src/core/screen/reader.mjs';
 import { Ears } from './src/core/hearing/ears.mjs';
 import { VoiceHub } from './src/core/voice/hub.mjs';
 
@@ -267,18 +270,22 @@ function copyBundle(src, dir) {
 // Resolves { ok, dest } or { ok: false, declined } (declined: the admin prompt was refused).
 function copyBundleElevated(src, dir) {
   const dest = path.join(dir, BRIDGE_BUNDLE);
-  const q = (s) => `'"${s.replace(/'/g, "''")}"'`;
+  return robocopyElevated([src, dest, '/MIR']).then((r) => (r.ok && !sameBinary(src, dest) ? { ok: false, declined: false } : { ...r, dest }));
+}
+
+// robocopy as administrator. Resolves { ok, declined }.
+function robocopyElevated(args) {
+  const q = (s) => (s.startsWith('/') ? `'${s}'` : `'"${s.replace(/'/g, "''")}"'`);
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    `try { $p = Start-Process -FilePath robocopy.exe -ArgumentList @(${q(src)}, ${q(dest)}, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS') -Verb RunAs -WindowStyle Hidden -Wait -PassThru } catch { exit 99 }`,
+    `try { $p = Start-Process -FilePath robocopy.exe -ArgumentList @(${[...args, '/NFL', '/NDL', '/NJH', '/NJS'].map(q).join(', ')}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru } catch { exit 99 }`,
     'exit $p.ExitCode',
   ].join('; ');
   return new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (err) => {
       // 99: the admin prompt was refused. robocopy: exit codes below 8 mean the copy worked.
       const code = err ? (typeof err.code === 'number' ? err.code : 98) : 0;
-      if (code === 99) return resolve({ ok: false, declined: true });
-      resolve(code < 8 && sameBinary(src, dest) ? { ok: true, dest } : { ok: false, declined: false });
+      resolve({ ok: code < 8, declined: code === 99 });
     });
   });
 }
@@ -376,6 +383,110 @@ function reuseTests(scan) {
   return Object.keys(outcomes).length ? applyTests(scan, outcomes) : scan;
 }
 
+async function scanNow(onProgress = () => {}) {
+  const s = store.get();
+  const result = await scanPlugins({
+    roots: { ...defaultRoots(process.platform, os.homedir(), app.getPath('documents')), flDatabase: flUserDataDirs().found.map((d) => pluginDatabaseDir(path, d)) },
+    daw: s.activeDaw || 'fl',
+    disabled: s.disabledPlugins,
+    onProgress,
+  });
+  const withTests = reuseTests(result);
+  fs.writeFileSync(userFile('plugins.json'), JSON.stringify(withTests));
+  return withTests;
+}
+
+// ---- Fixing plugins ---------------------------------------------------------
+// The window only ever names a fix by its id. What it does was decided here.
+const pluginFixes = new Map();
+let looks = 0;
+
+async function diagnosePlugin(name) {
+  let scan = await scanNow();
+  const loader = findNative(LOADER);
+  const untested = pick(scan.plugins, name).filter((p) => testable(p) && !p.test && p.status === 'works-basic').slice(0, 3);
+  if (loader && untested.length) {
+    const outcomes = await testAll(untested, { loader, stat: (p) => fs.promises.stat(p) });
+    fs.writeFileSync(userFile('plugin-tests.json'), JSON.stringify({ ...readJson(userFile('plugin-tests.json'), {}), ...outcomes }));
+    scan = applyTests(scan, outcomes);
+  }
+  const win = process.platform === 'win32';
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const windir = process.env.SystemRoot || 'C:\\Windows';
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const report = await diagnose({
+    name,
+    scan,
+    places: {
+      vst3: vst3Targets()[0].dir,
+      clap: win ? path.join(process.env.CommonProgramFiles || path.join(pf, 'Common Files'), 'CLAP') : null,
+      stray: [app.getPath('downloads'), app.getPath('desktop'), ...(win ? [path.join(local, 'Programs', 'Common'), path.join(pf, 'VST3'), path.join(pf, 'VSTPlugins'), path.join(pf, 'Image-Line'), path.join(pf, 'Steinberg'), 'C:\\VST3', 'C:\\VstPlugins', 'C:\\VST'] : [])],
+    },
+    system: win ? { x64: [path.join(windir, 'System32')], x86: [path.join(windir, 'SysWOW64')] } : null,
+    tools: { manager: win ? flPluginManager(pf) : null },
+  });
+  looks += 1; // so an older plan still means its own fix
+  for (const f of report.fixes) pluginFixes.set(f.id = `${looks}:${f.id}`, f);
+  return { ...report, fixes: report.fixes.map(({ id, text }) => ({ id, text })) };
+}
+
+// FL's own Plugin Manager, from the newest FL installed.
+function flPluginManager(pf) {
+  const home = path.join(pf, 'Image-Line');
+  const dirs = fs.existsSync(home) ? fs.readdirSync(home).filter((d) => /^FL Studio/i.test(d)).sort().reverse() : [];
+  for (const d of dirs) {
+    for (const f of ['PluginManager.exe', 'Plugin Manager.exe']) {
+      const file = path.join(home, d, 'System', 'Tools', 'Plugin Manager', f);
+      if (fs.existsSync(file)) return file;
+    }
+  }
+  return null;
+}
+
+async function fixPlugin(id) {
+  const f = pluginFixes.get(id);
+  if (!f) return { ok: false, error: 'Ask me to look at that plugin again first.' };
+  if (f.kind === 'open') {
+    await shell.openExternal(f.url);
+    return { ok: true, say: 'Microsoft\'s page is open in your browser. Install it, restart FL, and try the plugin again.' };
+  }
+  if (f.kind === 'show') {
+    shell.showItemInFolder(f.file);
+    return { ok: true, say: 'It\'s highlighted in the folder.' };
+  }
+  if (f.kind === 'run') {
+    const failed = await shell.openPath(f.file);
+    return failed ? { ok: false, error: failed } : { ok: true, say: 'FL\'s Plugin Manager is open. Click "Find installed plugins".' };
+  }
+  // copy: never over something that is already there
+  if (fs.existsSync(f.to)) return { ok: false, error: 'There is already a plugin with that name in FL\'s folder.' };
+  const folder = fs.statSync(f.from).isDirectory();
+  try {
+    fs.mkdirSync(path.dirname(f.to), { recursive: true });
+    fs.cpSync(f.from, f.to, { recursive: true });
+  } catch (err) {
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(err.code)) return { ok: false, error: `Couldn't copy it: ${err.code || err.message}` };
+    const r = await robocopyElevated(folder ? [f.from, f.to, '/E'] : [path.dirname(f.from), path.dirname(f.to), path.basename(f.from)]);
+    if (!r.ok || !fs.existsSync(f.to)) return { ok: false, error: r.declined ? 'Windows asked for admin rights and the copy did not happen.' : 'Windows didn\'t let me copy it.' };
+  }
+  copied.set(id, f.to);
+  return { ok: true, canUndo: true, say: 'Copied. Now rescan in FL: Options, Manage plugins, "Find installed plugins".' };
+}
+const copied = new Map(); // fix id -> the copy it made
+
+function unfixPlugin(id) {
+  const file = copied.get(id);
+  if (!file) return { ok: false, error: 'I have nothing to take back there.' };
+  try {
+    fs.rmSync(file, { recursive: true });
+    copied.delete(id);
+    return { ok: true };
+  } catch {
+    shell.showItemInFolder(file);
+    return { ok: false, error: 'Windows wants you to delete that copy yourself. I opened its folder.' };
+  }
+}
+
 // ---- Autio, our own AI (the Engineer tab) -----------------------------------
 // Runs right here on the artist's computer: no key, no internet, nothing to pay per use.
 let autio = null;
@@ -391,6 +502,60 @@ function askAi(request) {
   }
 }
 
+// ---- Seeing the screen --------------------------------------------------------
+// Only when asked. The picture is read right here, kept in memory, and dropped.
+const reader = new Reader(path.join(here, 'models', 'reading'));
+let looked = null; // the display and picture size of the last look
+
+async function lookAtScreen() {
+  const display = screen.getDisplayMatching(overlay.getBounds());
+  const size = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };
+  // Keep our own window out of the picture, then let it be captured again (for screen recordings).
+  overlay.setContentProtection(true);
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+    const source = sources.find((s) => s.display_id === String(display.id)) || sources[0];
+    if (!source || source.thumbnail.isEmpty()) return { ok: false, error: process.platform === 'darwin' ? 'Your Mac isn\'t letting me see the screen. Allow AutioEngineer in System Settings, Privacy & Security, Screen Recording.' : 'Windows didn\'t give me a picture of the screen.' };
+    const got = source.thumbnail.getSize();
+    looked = { display, got };
+    return { ok: true, lines: await reader.read(source.thumbnail.toPNG()), size: got };
+  } catch (err) {
+    return { ok: false, error: `I couldn't read the screen: ${err.message}` };
+  } finally {
+    overlay?.setContentProtection(false);
+  }
+}
+
+// A purple ring around something on the screen, for a few seconds. Clicks go through it.
+function pointAt(box) {
+  if (!looked || ![box?.x, box?.y, box?.w, box?.h].every(Number.isFinite)) return;
+  const { display, got } = looked;
+  const k = display.size.width / got.width;
+  const pad = 14;
+  const ring = new BrowserWindow({
+    x: Math.round(display.bounds.x + box.x * k - pad), y: Math.round(display.bounds.y + box.y * k - pad),
+    width: Math.round(box.w * k + pad * 2), height: Math.round(box.h * k + pad * 2),
+    frame: false, transparent: true, resizable: false, focusable: false, skipTaskbar: true, hasShadow: false, show: false, minWidth: 1, minHeight: 1,
+  });
+  ring.setIgnoreMouseEvents(true);
+  ring.setAlwaysOnTop(true, 'screen-saver');
+  ring.loadURL(`data:text/html,${encodeURIComponent('<body style="margin:0;height:100vh;box-sizing:border-box;border:3px solid #a78bfa;border-radius:12px;box-shadow:inset 0 0 8px #a78bfa"></body>')}`);
+  ring.once('ready-to-show', () => ring.showInactive());
+  setTimeout(() => { if (!ring.isDestroyed()) ring.destroy(); }, 5000);
+}
+
+// ---- Writing lyrics -----------------------------------------------------------
+// An open model on this computer, downloaded once when the artist first asks for lyrics.
+let penBox = null;
+const pen = () => (penBox ||= new Pen({
+  dir: userFile('writer'),
+  words: path.join(here, 'models', 'words', 'words.txt'),
+  fetch: (url, opts) => net.fetch(url, opts),
+  spawn: (args) => utilityProcess.fork(path.join(here, 'src', 'core', 'writer', 'worker.mjs'), args, { serviceName: 'AutioEngineer lyric writer' }),
+}));
+const penNews = (news) => overlay?.webContents.send('pen:news', news);
+
 // ---- Talking to Autio -------------------------------------------------------
 // The sound stays in this app's memory: it is never saved and never sent anywhere.
 const voice = new VoiceHub({
@@ -404,6 +569,13 @@ const ears = new Ears(bridgeLink); // checks a few seconds of what a Bridge hear
 function wireIpc() {
   forgetOldKey();
   ipcMain.handle('ai:ask', (_e, request) => askAi(request));
+  ipcMain.handle('pen:ready', () => pen().ready());
+  ipcMain.handle('pen:get', () => pen().get(penNews));
+  ipcMain.handle('pen:write', (_e, order) => pen().write(order, penNews));
+  ipcMain.handle('pen:rhymes', (_e, word) => pen().rhymes(word));
+  ipcMain.on('pen:stop', () => pen().stop());
+  ipcMain.handle('screen:look', () => lookAtScreen());
+  ipcMain.on('screen:point', (_e, box) => pointAt(box));
   ipcMain.handle('ears:listen', (_e, order) => ears.listen(order));
   ipcMain.handle('voice:start', (_e, opts) => voice.start(opts));
   ipcMain.handle('voice:stop', () => voice.stop());
@@ -422,18 +594,11 @@ function wireIpc() {
       return null;
     }
   });
-  ipcMain.handle('plugins:scan', async (e) => {
-    const s = store.get();
-    const result = await scanPlugins({
-      roots: { ...defaultRoots(process.platform, os.homedir(), app.getPath('documents')), flDatabase: flUserDataDirs().found.map((d) => pluginDatabaseDir(path, d)) },
-      daw: s.activeDaw || 'fl',
-      disabled: s.disabledPlugins,
-      onProgress: (p) => e.sender.send('plugins:progress', p),
-    });
-    const withTests = reuseTests(result);
-    fs.writeFileSync(path.join(app.getPath('userData'), 'plugins.json'), JSON.stringify(withTests));
-    return withTests;
-  });
+  ipcMain.handle('plugins:scan', (e) => scanNow((p) => e.sender.send('plugins:progress', p)));
+  ipcMain.handle('plugins:diagnose', (_e, name) => diagnosePlugin(String(name || '').slice(0, 80)));
+  ipcMain.handle('plugins:broken', async () => broken(readJson(userFile('plugins.json'), null) || await scanNow()));
+  ipcMain.handle('plugins:fix', (_e, id) => fixPlugin(id));
+  ipcMain.handle('plugins:unfix', (_e, id) => unfixPlugin(id));
   ipcMain.handle('plugins:test', (e, opts) => testPlugins(e.sender, opts || {}));
   ipcMain.handle('bridge:list', () => ({ bridges: bridgeLink.list(), error: bridgeLink.error, ...bridgeInstalled(), bundled: Boolean(findNative(BRIDGE_BUNDLE)) }));
   ipcMain.handle('bridge:request', (_e, { id, order }) => bridgeLink.request(id, order));
@@ -503,9 +668,18 @@ app.whenReady().then(async () => {
         if (!ok) await new Promise((r) => setTimeout(r, 100));
       }
       ok &&= askAi({ text: 'turn my vocal down a bit' }).ok; // the AI's model loads here too
+      console.log(`Understanding: ${ok}`);
       const ears = await voice.start(); // and the speech model
       if (!ears.ok) console.log(ears.error);
+      console.log(`Speech: ${ears.ok}`);
       ok &&= ears.ok;
+      const page = await reader.read(Buffer.from((await overlay.webContents.executeJavaScript("(() => { const c = document.createElement('canvas'); c.width = 400; c.height = 80; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 400, 80); g.fillStyle = '#000'; g.font = '28px Arial'; g.fillText('Threshold', 40, 50); return c.toDataURL(); })()")).split(',')[1], 'base64')).catch((err) => { console.log(err.message); return []; }); // and the reading model
+      if (page[0]?.text !== 'Threshold') console.log('Could not read a picture', page.map((l) => l.text));
+      ok &&= page[0]?.text === 'Threshold';
+      console.log(`Reading: ${ok}`);
+      const engine = await pen().check(); // and the engine that runs the lyric writer
+      console.log(engine.ok ? `Lyric writer runs on ${engine.device}` : engine.error);
+      ok &&= engine.ok;
       console.log(`SMOKE ${ok ? 'OK' : 'FAIL'}`);
       app.exit(ok ? 0 : 1);
     });
@@ -515,5 +689,6 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   bridgeLink.stop();
+  penBox?.close();
 });
 app.on('window-all-closed', () => app.quit());

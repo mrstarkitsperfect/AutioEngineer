@@ -17,7 +17,7 @@ export const sameMeaning = (got, want) => parts(got).join('|') === parts(want).j
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const { Autio } = await import('../../app/src/core/autio/autio.mjs');
   const autio = new Autio(fs.readFileSync(new URL('../../app/src/core/autio/autio.bin', import.meta.url)));
-  for (const name of process.argv[2] ? [process.argv[2]] : ['dev', 'test']) {
+  for (const name of process.argv[2] ? [process.argv[2]] : ['dev', 'test', 'test-0.5']) {
     const rows = parseEval(fs.readFileSync(new URL(`${name}.txt`, import.meta.url), 'utf8'));
     let right = 0;
     for (const { text, want } of rows) {

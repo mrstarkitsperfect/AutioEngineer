@@ -9,11 +9,17 @@ It has two halves:
 
 ## What it is not
 
-It is a specialist, not a chatbot. It can't write lyrics, hear audio, see the screen or talk about things outside the studio, and it says so. It understands typed text, not speech.
+It is a specialist, not a chatbot, and it says so when you ask about things outside the studio. The parts that listen, look and write are separate, each with its own notes:
+
+- [Talking to it through the recording mic](../app/src/core/voice/README.md)
+- [Hearing the song](../app/src/core/hearing/README.md)
+- [Using any plugin](../app/src/core/plugincontrol/README.md), and `app/src/core/pluginfix.mjs` for broken ones
+- [Seeing the screen](../app/src/core/screen/README.md)
+- [Writing lyrics](../app/src/core/writer/README.md)
 
 ## Use it in another app
 
-Copy `app/src/core/autio/` with `actions.mjs`, `beats.mjs` and `tracks.mjs` from `app/src/core/` (keep the folder shape). No packages are needed.
+Copy `app/src/core/autio/` with `writer/request.mjs`, `actions.mjs`, `beats.mjs` and `tracks.mjs` from `app/src/core/` (keep the folder shape). No packages are needed.
 
 ```js
 import fs from 'node:fs';
@@ -40,6 +46,7 @@ What to do with the answer:
 
 - `direct: true`: the artist plainly asked for these moves. AutioEngineer runs them right away.
 - `direct: false` with actions: suggestions. Show them and wait for a yes.
+- `listen`, `plugins`, `screen`, `write`: Autio understood, and the app has to go and do something first: hear a track, look at a plugin, read the screen, or write. `engineer.mjs` shows what each one needs.
 - `control`: `undo` or `playbeat`, when that is what they asked for.
 - Pass every action through `cleanAction()` in `actions.mjs` first. `describeAction()` puts it in words.
 - No action ever records. Keep it that way: only the artist's own go starts a take.
@@ -50,12 +57,14 @@ What to do with the answer:
 
 ```
 pip install torch numpy
-python brain/train.py 9000         # about 11 minutes on 4 CPU cores, writes autio.bin
+python brain/train.py 12000        # about 20 minutes on 4 CPU cores, writes autio.bin
 node brain/eval/score.mjs          # what the shipped model gets wrong
 ```
 
 To teach it something new, add sentence patterns to `data.py`, handle the new meaning in `autio.mjs`, and train again. When Autio misreads a real artist, add the sentence to `eval/dev.txt` and a pattern like it to `data.py`.
 
-The shipped model gets 103 of 114 right on `eval/test.txt`, requests it never saw in training, and 100 of 103 on `eval/dev.txt`, which was used to improve it.
+The shipped model gets 104 of 114 right on `eval/test.txt` and 28 of 30 on `eval/test-0.5.txt` (plugins, screen), requests it never saw in training, and 122 of 124 on `eval/dev.txt`, which was used to improve it.
 
-`eval/test.txt` is for measuring only. Never tune on it. Sentences in either file are blocked from the training data.
+After adding a few patterns, `python brain/train.py 3500 --more` teaches them on top of the last training in about 6 minutes (needs `brain/autio.pt` from that training).
+
+The two test files are for measuring only. Never tune on it. Sentences in any of these files are blocked from the training data.

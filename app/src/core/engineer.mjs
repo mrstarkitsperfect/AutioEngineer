@@ -6,17 +6,22 @@
 //    runs right away; what Autio suggests waits for "Do it".
 //  * Autio can't start, stop or keep a take. Only the artist's own words or buttons can.
 
+import { parseLyrics } from './lyrics.mjs';
+import { AGAIN } from './writer/request.mjs';
 import { cleanAction, describeAction, dbText, panText, widthText, EQ_BANDS } from './actions.mjs';
 import { mapRoles, ROLES } from './beats.mjs';
 import { parseCommand, EXAMPLES } from './commands.mjs';
 import { balance, judge, levels } from './hearing/opinion.mjs';
 import { worst } from './hearing/measure.mjs';
+import { nudge, goal } from './plugincontrol/knobs.mjs';
+import { Rack, describeKind } from './plugincontrol/rack.mjs';
+import { explain, locate, whereabouts } from './screen/look.mjs';
 import { findTrack } from './tracks.mjs';
 
 const CONTROL = new Set(['go', 'stop', 'redo', 'keep', 'double', 'undo', 'playbeat']);
 const KEEP_MESSAGES = 60;
 const EQ_API = 35; // FL scripting version that can turn the mixer EQ (EQ_API in the FL script)
-const MIXER_MOVES = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width']);
+const MIXER_MOVES = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width', 'knob']);
 const AI_CONTROLS = new Set(['undo', 'playbeat']); // the only buttons Autio may press
 const VOCAL_TRACK = /vox|vocal|voice|\blead\b|\bmic\b|ad.?lib|double|dbl|harmon|\bbg/i;
 const EQ_LIMIT = 18; // what the Bridge's EQ goes to, in dB
@@ -32,15 +37,24 @@ const sectionKey = (s) => {
 
 export class Engineer {
   // ears: { bridges(): [{ id, track, eq, hears }], request(id, order), listen({ ids, seconds, patience }) }
+  // fixer: { diagnose(name), broken(), fix(id), unfix(id) }
+  // eyes: { look(): { ok, lines, size, error }, point(box) }   looks only when asked to
+  // pen: { ready(), get(onProgress), write(order, onLine), rhymes(word), stop() }   all answer { ok, error }
   // lyrics: { get(): text, set(text) }   askAi: async ({ text, context, recent, beat }) => { reply, actions, direct, control }
-  constructor({ session, adapter, lyrics, askAi = null, ears = null, setPreRoll = null, onChange = () => {} }) {
+  constructor({ session, adapter, lyrics, askAi = null, ears = null, fixer = null, eyes = null, pen = null, setPreRoll = null, onChange = () => {} }) {
     this.session = session;
     this.adapter = adapter;
     this.lyrics = lyrics;
     this.askAi = askAi;
     this.ears = ears;
+    this.fixer = fixer;
+    this.eyes = eyes;
+    this.pen = pen;
+    this.wanted = null; // the last thing asked of the lyric writer
+    this.writing = false;
     this.setPreRoll = setPreRoll || ((bars) => session.setOptions({ preRollBars: bars }));
     this.onChange = onChange;
+    this.rack = new Rack({ list: (n) => adapter.list(n), order: (t, f) => adapter.order(t, f), bridges: () => ears?.bridges() || [], request: ears && ((id, o) => ears.request(id, o)) });
     this.messages = []; // { id, from: 'me' | 'ae', text, plan?: [{ action, text }], planState?, bad? }
     this.log = []; // { id, text, state: 'done' | 'undone', undo }
     this.busy = false;
@@ -92,6 +106,7 @@ export class Engineer {
     if (actions?.length === 1 && actions[0].type === 'stop') {
       this.say('me', text);
       this.session.stop();
+      if (this.writing) this.pen.stop();
       this.say('ae', 'Stopped.');
       return true;
     }
@@ -105,6 +120,10 @@ export class Engineer {
         this.say('ae', 'Okay, leaving it.');
         return true;
       }
+    }
+    if (this.wanted?.do === 'write' && waiting?.lyrics && AGAIN.test(text)) {
+      this.dismiss(waiting.id);
+      return this.exclusive(() => this.compose(this.wanted));
     }
     return this.exclusive(async () => {
       if (actions && (!this.askAi || await this.knowsTracks(actions))) {
@@ -127,6 +146,19 @@ export class Engineer {
       }
       if (!moves.length && answer.listen) {
         await this.listen(answer.listen);
+        return;
+      }
+      if (!moves.length && answer.plugins) {
+        if (answer.plugins.do === 'fix') await this.troubleshoot(answer.plugins.plugin);
+        else this.say('ae', await this.aboutPlugins(answer.plugins));
+        return;
+      }
+      if (!moves.length && answer.write) {
+        await this.compose(answer.write);
+        return;
+      }
+      if (!moves.length && answer.screen) {
+        await this.lookAt(answer.screen);
         return;
       }
       if (!answer.direct) await this.aim(moves);
@@ -437,6 +469,147 @@ export class Engineer {
     const text = `${name} EQ ${dbText(db)} around ${hz} Hz${was.db ? `, now ${dbText(to)}` : ''}`;
     this.record(text, () => send({ t: 'eq', band, db: was.db, hz: was.hz }));
     return `${text}.`;
+  }
+
+  async do_knob(a) {
+    const { plugin, error } = await this.rack.find({ said: a.plugin, track: a.track, control: a.control });
+    if (error) throw new Error(error);
+    const controls = await this.rack.controls(plugin);
+    const { control, sign, error: none } = this.rack.pick(plugin, controls, a.control);
+    if (none) throw new Error(none);
+    const how = a.to !== undefined ? { goal: goal(a.to, a.unit, control.text) } : a.at ? { value: a.at === 'max' ? 1 : 0 } : { by: sign * nudge(a.way, a.size) };
+    const r = await this.rack.turn(plugin, control, how);
+    if (Math.abs(r.to - r.from) < 1e-5) return `${plugin.name} ${control.name} is already there${r.now ? `, at ${r.now}` : ''}.`;
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    const text = `${plugin.name}${plugin.track ? ` on ${plugin.track}` : ''}: ${control.name} ${r.was && r.now && r.was !== r.now ? `${r.was} to ${r.now}` : `${pct(r.from)} to ${pct(r.to)}`}`;
+    this.record(text, r.undo);
+    return `${text}.`;
+  }
+
+  async do_plug({ plugin: said, track, on }) {
+    const { plugin, error } = await this.rack.find({ said, track });
+    if (error) throw new Error(error);
+    const r = await this.rack.power(plugin, on);
+    const text = `${plugin.name}${plugin.track ? ` on ${plugin.track}` : ''} ${on ? 'on' : 'off'}`;
+    if (!r.changed) return `${plugin.name} was already ${on ? 'on' : 'off'}.`;
+    this.record(text, r.undo);
+    return `${text}.`;
+  }
+
+  // "What's on my screen?" { do: 'look' }   "Where is the snap menu?" { do: 'find', what }
+  async lookAt({ do: what, what: target }) {
+    if (!this.eyes) throw new Error('I can only see your screen from the desktop app.');
+    this.say('ae', what === 'find' ? `Looking for ${target}.` : 'Looking at your screen.');
+    const seen = await this.eyes.look();
+    if (!seen.ok) throw new Error(seen.error);
+    if (what === 'find') {
+      const hit = locate(seen.lines, target);
+      if (!hit) { this.say('ae', `I don't see the word "${target}" on this screen. It may be an icon, or in a window that isn't open.`); return; }
+      this.eyes.point(hit.box);
+      this.say('ae', `"${hit.text}" is at the ${whereabouts(hit.box, seen.size)} of your screen. I put a ring around it.`.replace('at the middle', 'in the middle'));
+      return;
+    }
+    const fl = await this.adapter.order('look').catch(() => null);
+    const r = explain({ lines: seen.lines, fl });
+    const plugin = r.plugin && await this.rack.inFront(fl);
+    this.say('ae', plugin ? await this.rack.explain(plugin) : r.say || `${fl.plugin} is in front.`);
+  }
+
+  // ---- lyrics -------------------------------------------------------------------
+
+  // { do: 'write' | 'ideas' | 'rewrite' | 'rhyme', ... } from writer/request.mjs.
+  // Writing and downloading take a while, so they run on the side and the chat stays free.
+  async compose(order) {
+    if (!this.pen) throw new Error('I can only write from the desktop app.');
+    if (order.do === 'rhyme') {
+      const r = await this.pen.rhymes(order.word);
+      if (!r.ok) throw new Error(r.error);
+      if (!r.full.length && !r.near.length) { this.say('ae', `Nothing everyday rhymes with "${order.word}". Turn the line around so it ends on another word.`); return; }
+      this.say('ae', [r.full.length ? `Rhymes with "${order.word}": ${r.full.join(', ')}.` : `No clean rhyme for "${order.word}".`, r.near.length ? `Close enough to rap: ${r.near.join(', ')}.` : ''].filter(Boolean).join(' '));
+      return;
+    }
+    if (order.do === 'rewrite') {
+      this.say('ae', 'I don\'t rewrite your words on my own. Tell me what the part is about, like "write a hook about my first car", and I\'ll give you lines to pick from.');
+      return;
+    }
+    if (this.writing) throw new Error('I\'m still on the last one. Say "stop" if you don\'t need it.');
+    this.wanted = order;
+    if (!await this.pen.ready()) {
+      const action = cleanAction({ type: 'getwriter' });
+      this.say('ae', 'To write lyrics I need the lyric writer on this computer. It\'s free, it\'s one 2.5 GB download, and after that it works offline. Nothing you write leaves this computer.', { plan: [{ action, text: describeAction(action) }], planState: 'waiting' });
+      return;
+    }
+    if (this.session.snapshot().daw.recording) throw new Error('You\'re recording, and writing would eat into the computer. Ask me again after the take.');
+    this.background(() => this.write(order));
+  }
+
+  background(work) {
+    this.writing = true;
+    this.side = work().catch((err) => this.say('ae', err.message || String(err), { bad: true })).finally(() => { this.writing = false; this.onChange(); });
+  }
+
+  async write(order) {
+    const sheet = parseLyrics(this.lyrics.get()).filter((l) => l.kind === 'line').map((l) => l.text);
+    const msg = this.say('ae', order.do === 'ideas' ? 'Thinking of something to write about.' : 'Writing. This takes up to a minute.');
+    const lines = [];
+    const r = await this.pen.write({ ...order, sheet }, (line) => { lines.push(line); msg.text = lines.join('\n'); this.onChange(); });
+    if (!r.ok) throw new Error(r.error);
+    if (order.do === 'ideas') {
+      msg.text = r.ideas.length ? `Pick one and answer it out loud, then tell me "write a verse about" that:\n${r.ideas.join('\n')}` : 'I came up empty. Tell me one thing that happened to you this week and I\'ll start from there.';
+      this.onChange();
+      return;
+    }
+    if (!r.lines.length) return;
+    const action = cleanAction({ type: 'lyrics', section: order.part, lines: r.lines });
+    this.messages = this.messages.filter((m) => m !== msg);
+    this.say('ae', 'Here\'s a first draft. Say "another one" for a different take, or change any word after you add it.', { plan: [{ action, text: describeAction(action) }], planState: 'waiting', lyrics: true });
+  }
+
+  async do_getwriter() {
+    if (this.writing) return 'It\'s already on the way.';
+    this.background(async () => {
+      const msg = this.say('ae', 'Downloading the lyric writer: 0%');
+      const r = await this.pen.get((n) => { msg.text = `Downloading the lyric writer: ${n}%`; this.onChange(); });
+      if (!r.ok) throw new Error(r.error);
+      msg.text = 'The lyric writer is ready.';
+      this.onChange();
+      if (this.wanted) await this.write(this.wanted);
+    });
+    return 'You can keep working while it downloads.';
+  }
+
+  // Why doesn't it work? With no name: which ones don't.
+  async troubleshoot(name) {
+    if (!this.fixer) throw new Error('I can only look into plugins from the desktop app.');
+    if (!name) { this.say('ae', await this.fixer.broken()); return; }
+    this.say('ae', `Looking at ${name}. This can take a minute.`);
+    const r = await this.fixer.diagnose(name);
+    const moves = (r.fixes || []).map((f) => cleanAction({ type: 'pluginfix', id: f.id, text: f.text })).filter(Boolean);
+    this.say('ae', r.say, moves.length ? { plan: moves.map((action) => ({ action, text: action.text })), planState: 'waiting' } : {});
+  }
+
+  async do_pluginfix({ id, text }) {
+    const r = await this.fixer.fix(id);
+    if (!r.ok) throw new Error(r.error);
+    if (r.canUndo) this.record(text, async () => { const u = await this.fixer.unfix(id); if (!u.ok) throw new Error(u.error); });
+    return r.say;
+  }
+
+  // { do: 'list' } or { do: 'explain', plugin, track }
+  async aboutPlugins({ do: what, plugin: said, track }) {
+    if (what === 'list') {
+      const loaded = await this.rack.all();
+      const there = loaded.filter((p) => p.track === track);
+      const all = there.length ? there : loaded;
+      if (!all.length) return 'I don\'t see any plugins loaded in FL. If there are some, install the FL script again from Settings and restart FL.';
+      const by = new Map();
+      for (const p of all) by.set(p.track || 'No track', [...(by.get(p.track || 'No track') || []), p.name]);
+      return `Loaded right now: ${[...by].slice(0, 12).map(([t, n]) => `${n.join(', ')} on ${t}`).join('; ')}. Ask me about any of them.`;
+    }
+    const { plugin, error } = await this.rack.find({ said, track });
+    if (plugin) return this.rack.explain(plugin);
+    const general = describeKind(said);
+    return general ? `${general} It isn't loaded right now, so I can't turn it yet.` : error;
   }
 
   async do_width({ track, width }) {

@@ -15,6 +15,8 @@ const softmaxInPlace = (a) => {
   return a;
 };
 
+const SMALL = new Set(['my', 'the', 'that', 'this']);
+
 export class Net {
   // data: the bytes of autio.bin (Uint8Array or Node Buffer)
   constructor(data) {
@@ -161,7 +163,9 @@ export class Net {
       softmaxInPlace(scores);
       let best = 0;
       for (let i = 1; i < scores.length; i += 1) if (scores[i] > scores[best]) best = i;
-      sure = Math.min(sure, scores[best]);
+      // "my vocal" or just "vocal": the same track, so doubt between those two is no doubt.
+      const same = first ? [best - 1, best + 1].filter((i) => scores[i] > 0 && SMALL.has(src[Math.min(i, best)].word)).reduce((s, i) => s + scores[i], 0) : 0;
+      sure = Math.min(sure, scores[best] + same);
       if (!first && !second && best === this.id.EOS) break;
       out.push(first || second ? V + best : best);
     }

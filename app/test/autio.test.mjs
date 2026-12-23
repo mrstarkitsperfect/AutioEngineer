@@ -20,11 +20,11 @@ test('understands requests it was never trained on', () => {
 });
 
 test('every answer is safe to carry out and nothing records', () => {
-  const allowed = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width', 'tempo', 'style', 'punch', 'start', 'preroll', 'beat']);
+  const allowed = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width', 'tempo', 'style', 'punch', 'start', 'preroll', 'beat', 'knob', 'plug']);
   for (const file of ['dev', 'test']) {
     for (const { text } of parseEval(fs.readFileSync(new URL(`../../brain/eval/${file}.txt`, import.meta.url), 'utf8'))) {
       const a = ask(text, { recent: [{ type: 'volume', track: 'Beat', db: -2 }], beat: compose({ seed: 0.3 }) });
-      assert.ok(a.reply || a.actions.length || a.control, `says something: ${text}`);
+      assert.ok(a.reply || a.actions.length || a.control || a.listen || a.plugins || a.screen || a.write, `says something: ${text}`);
       for (const x of a.actions) {
         assert.ok(allowed.has(x.type), text);
         assert.ok(cleanAction(x), `${text}: ${JSON.stringify(x)}`);

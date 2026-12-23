@@ -592,7 +592,12 @@ for band, w in BAND.items():
         add(f"EQ @T {band} {d} MED", f"""
             {v} (some |some of |)(the |){w} {fr} {THE}{{T}}
             (eq|with eq|with the eq) {v} (the |){w} {fr} {THE}{{T}}
-        """, 0.4)
+        """, 0.9)
+        add(f"EQ @T {band} {d} MED", f"""
+            {"take" if d == "DOWN" else "put"} (some |some of |)(the |){w} {"(off|out of|off of)" if d == "DOWN" else "(on|into|back in)"} {THE}{{T}}
+            {"(less|not so much)" if d == "DOWN" else "(more|some more)"} {w} {"(on|in|from)" if d == "DOWN" else "(on|in)"} {THE}{{T}}
+            give {THE}{{T}} {"less" if d == "DOWN" else "(more|some|some more)"} {w}
+        """, 0.9)
         add(f"EQ @T {band} {d} SMALL", f"{v} (a little|a bit of|a touch of|a tad of|a hair of) (the |){w} {fr} {THE}{{T}}\n{v} (the |){w} {fr} {THE}{{T}} {SMALL}", 0.25)
         add(f"EQ @T {band} {d} @N", f"""
             {v} (the |){w} {fr} {THE}{{T}} (by |){{N}}({DB}|)
@@ -690,6 +695,7 @@ add("INFO TEMPO", """
 """, 0.9)
 add("INFO LEVEL @T", f"""
     (how loud|how high|what level|where) is {THE}{{T}} (at|set|sitting|right now|sitting at|set to)
+    how (loud|high|quiet) is {THE}{{T}}( set| sitting| right now||)
     (what's|what is|whats) {THE}{{T}} (at|set to|sitting at)( right now|)
     (what's|what is|whats) the (level|volume|fader) (on|of|at on) {THE}{{T}}
     is {THE}{{T}} (muted|on|off|panned)
@@ -716,10 +722,9 @@ add("CANT PLACE", """
     (move|slide|shift) (the |my )(hook|verse|vocals|vocal|clip|intro) to bar {N}
 """, 0.9)
 FXON = "( on my vocal| on my vocals| on my voice| on the vocal| on the hook| on me| on it| on the lead|)"
-add("QA REVERB", f"(less|more|too much|not enough|take off some|turn down the|turn up the|lower the|remove the|take off the|kill the) reverb{FXON}\n(it's|its|my voice is|the vocal is|my vocals are) too (wet|echoey|washed out|roomy)\nthe reverb is (too much|too loud|too long|drowning me|washing me out)", 0.8)
-add("QA DELAY", f"(less|more|too much|not enough|turn down the|turn up the|lower the|remove the|take off the) (delay|echo){FXON}\nthe (delay|echo) is (too much|too loud|all over the place|messy)", 0.5)
-add("QA AUTOTUNE", f"(less|more|too much|not enough|turn down the|turn off the|take off the|remove the) (autotune|auto tune|auto-tune|pitch correction){FXON}\n(i sound|my voice sounds) (too robotic|like a robot|too tuned|too auto tuned)", 0.5)
-add("QA COMP", f"(less|more|too much|not enough) compression{FXON}", 0.2)
+add("QA REVERB", f"(it's|its|my voice is|the vocal is|my vocals are) too (wet|echoey|washed out|roomy)\nthe reverb is (too much|too loud|too long|drowning me|washing me out)", 0.8)
+add("QA DELAY", f"the (delay|echo) is (too much|too loud|all over the place|messy)", 0.5)
+add("QA AUTOTUNE", f"(i sound|my voice sounds) (too robotic|like a robot|too tuned|too auto tuned)", 0.5)
 VO = "(voice|vocal|vocals|lead vocal)"
 add("QA PITCHSHIFT", f"""
     (make|get) my {VO} (deeper|lower pitched|higher pitched|deep|sound deeper|sound higher|sound like a demon|chipmunk|sound like a chipmunk|sound monstrous|pitched down|pitched up)
@@ -773,6 +778,137 @@ for p, w in PARTS.items():
 add("START SEC_INTRO", "(play|run|take|start|record|go) (it |this |me |)from (the top|the beginning|the very start|the start of the song|bar one)\n(back to|go to) (the top|the beginning)\nfrom the top", 0.35)
 add("START @N", "(go|jump|move|skip|take me|bring me|move me|send me) (back |)to (bar|measure) {N}\n(play|run it|record) from (bar|measure) {N}", 0.4)
 
+# ---- plugins: their knobs, on and off, what they do, and when they break
+ONTR = "( on my vocal| on my vocals| on my voice| on the vocal| on the lead| on the hook| on the beat| on the master| on me| on my ad libs||||)"
+OFP = "(on|of|in|for) (the |my |)"
+for d, v, w, c in (("UP", "(turn|bring|push|crank|raise|bump)", "up", "(higher|up|more|longer|faster|stronger)"), ("DOWN", "(turn|bring|pull|take|lower|back)", "down", "(lower|down|less|shorter|slower|softer)")):
+    one = "(raise|increase|boost)" if d == "UP" else "(lower|reduce|decrease|drop)"
+    more = "(more|some more|a bit more)" if d == "UP" else "(less|not so much|not as much)"
+    add(f"KNOB CTRL @C PLUG @P {d} MED", f"""
+        {v} (the |my |){{C}} {w} {OFP}{{P}}
+        {v} {w} (the |){{C}} {OFP}{{P}}
+        {one} (the |){{C}} {OFP}{{P}}{ONTR}
+        {v} (the |my |){{P}} {{C}} {w}{ONTR}
+        {one} (the |my |){{P}} {{C}}{ONTR}
+        (set|make|put) (the |my |){{P}} {{C}} {c}
+        make the {{C}} {c} {OFP}{{P}}
+        {more} {{C}} {OFP}{{P}}
+    """, 0.55)
+    add(f"KNOB CTRL @C {d} MED", f"""
+        {v} (the |my |){{C}} {w}{ONTR}
+        {v} {w} (the |my |){{C}}{ONTR}
+        {one} (the |my |){{C}}{ONTR}
+        make the {{C}} {c}{ONTR}
+        (the |){{C}} (should be|needs to be|could be|has to be) {c}
+        (set|put) the {{C}} (a notch |){c}
+    """, 0.55)
+    for size, sw in (("SMALL", SMALL), ("BIG", BIG)):
+        add(f"KNOB CTRL @C PLUG @P {d} {size}", f"""
+            {v} (the |my |){{C}} {w} {sw} {OFP}{{P}}
+            {v} (the |my |){{C}} {OFP}{{P}} {w} {sw}
+            {one} (the |my |){{P}} {{C}} {sw}
+        """, 0.2)
+        add(f"KNOB CTRL @C {d} {size}", f"{v} (the |my |){{C}} {w} {sw}\n{one} (the |my |){{C}} {sw}{ONTR}", 0.2)
+        add(f"KNOB PLUG @P {d} {size}", f"{v} (the |my |){{E}} {w} {sw}{ONTR}\n{one} (the |my |){{E}} {sw}{ONTR}", 0.12)
+    much = "(more|some more|add more|give me more|i want more|i need more|not enough|needs more|put more|stronger|heavier)" if d == "UP" else "(less|too much|way less|i want less|take off some|not so much|ease up on the|go easy on the|lighter)"
+    add(f"KNOB PLUG @P {d} MED", f"{much} {{E}}{ONTR}\n{v} (the |my |){{E}} {w}{ONTR}\n{v} {w} (the |my |){{E}}{ONTR}\n(the |my |){{E}} (is|sounds) {'too weak|too subtle|too light' if d == 'UP' else 'too strong|too heavy'}".replace("(is|sounds) too weak|too subtle|too light", "(is|sounds) (too weak|too subtle|too light)").replace("(is|sounds) too strong|too heavy", "(is|sounds) (too strong|too heavy)"), 1.1)
+    add(f"KNOB PLUG @P {d} SMALL", f"(a little|a bit|a touch|slightly|a tad) {'more' if d == 'UP' else 'less'} {{E}}{ONTR}\n{v} (the |my |){{E}} {w} {SMALL}{ONTR}", 0.5)
+    add(f"KNOB PLUG @P {d} BIG", f"(a lot|way|much|a ton|so much) {'more' if d == 'UP' else 'less'} {{E}}{ONTR}\n{v} (the |my |){{E}} (way|all kinds of) {w}{ONTR}", 0.25)
+UN = "( db| decibels| percent|%| ms| milliseconds| seconds| second| hz| khz| k|||)"
+add("KNOB CTRL @C PLUG @P TO @N", f"""
+    (set|put|turn|change|move|bring|make|get|switch) (the |my |){{C}} {OFP}{{P}} to {{N}}{UN}
+    (set|put|turn|change|move|bring|make|get|switch) (the |my |){{P}} {{C}} to {{N}}{UN}{ONTR}
+    (set|put|turn|change) (the |my |){{P}} to {{N}}{UN} {{C}}
+    (the |my |){{P}} {{C}} (to|at|should be) {{N}}{UN}
+    (i want|i need|give me) (the |my |){{P}} {{C}} at {{N}}{UN}
+""", 1.0)
+add("KNOB CTRL @C TO @N", f"""
+    (set|put|turn|change|move|bring|make|get|switch) (the |my |){{C}} (to|at) {{N}}{UN}{ONTR}
+    {{C}} (to|at) {{N}}{UN}
+    (the |my |){{C}} (should be|needs to be|has to be) (at |){{N}}{UN}
+    (i want|i need|give me|let's try) (the |a |){{C}} (at|of) {{N}}{UN}
+""", 1.0)
+for d, x in (("MAX", "(all the way up|to the max|to max|maxed out|full|wide open|as high as it goes)"), ("MIN", "(all the way down|to zero|to the minimum|to min|to nothing|as low as it goes)")):
+    add(f"KNOB CTRL @C {d}", f"(turn|set|put|crank|bring) (the |my |){{C}} {x}{ONTR}\n{{C}} {x}", 0.35)
+    add(f"KNOB CTRL @C PLUG @P {d}", f"(turn|set|put|crank|bring) (the |my |){{C}} {OFP}{{P}} {x}\n(turn|set|put|crank|bring) (the |my |){{P}} {{C}} {x}", 0.3)
+for d, v in (("ON", "(turn on|switch on|enable|unbypass|activate|engage|bring back)"), ("OFF", "(turn off|switch off|disable|bypass|deactivate|shut off|kill|take off|remove)")):
+    o = d.lower()
+    add(f"POWER {d} @P", f"{v} (the |my |that |){{P}}{ONTR}\n(turn|switch|cut) (the |my |that |){{P}} {o}{ONTR}\n(i want|put) the {{P}} {o}{' again' if d == 'ON' else ''}", 0.9)
+    add(f"POWER {d} @P", f"{v} (the |my |that |){{E}}{ONTR}\n(turn|switch|cut) (the |my |that |){{E}} {o}{ONTR}", 0.5)
+add("POWER OFF @P", "(let me hear it|how does it sound|what does it sound like) without (the |my |){P}\n(no|without the) {E} for a (sec|second|minute)", 0.25)
+add("ABOUT @P", f"""
+    {HOW} (use|work|set up|dial in|get the most out of|operate|get started with) {{Q}}( on my vocal| on my voice| on vocals| in fl|)
+    (what does|what's) {{Q}} (do|for|used for|good for)
+    (what do|what does) (the |all the |)(knobs|controls|buttons|settings) (on|in) {{Q}} (do|mean)
+    (explain|teach me|show me|walk me through|tell me about|break down) {{Q}}( to me| for me|)( like i'm new|)
+    (how is|how's) (my |the |){{P}} (set|set up|dialed in)( right now|)
+    (what's|what are) (my |the |){{P}} (settings|set to|at|set at)( right now|)
+    (read|check|look at|show me) (my |the |){{P}} settings
+    (what should i|where should i) set {{Q}}( to| at|)( for vocals| for rap| on my voice|)
+    (good|best|starting) settings for {{Q}}( on vocals| for rap|)
+    (i don't know|i don't get|i'm new to|idk) (how to use |){{Q}}
+    (how does|what is|what's) {{Q}}( work| even do|)
+""", 2.4)
+add("INFO PLUGINS", """
+    (what|which) (plugins|effects|vsts|fx) (are|do i have|have i got|did i put|are there) (on|loaded on|running on|loaded|on there on|in|inserted on) (my |the |)(vocal|vocals|lead|beat|mixer|master|project|song|track|there|this)( right now|)
+    (what|which) (plugins|effects|vsts) (are|do i have) (loaded|open|running|on|up)( right now| in fl| in this project|)
+    (list|show me|read me|name) (all |)(my |the |)(loaded |)(plugins|effects|vsts)( i'm using| in this project| on my vocal| that are loaded|)
+    (what's|what is) (on|loaded on) my (vocal|voice|master|beat)( chain| insert|)
+    what am i (running|using) on (my |the |)(vocal|master|voice|beat)
+""", 0.9)
+BRK = "(doesn't work|isn't working|won't work|won't open|won't load|is broken|keeps crashing|crashes|crashed|crashes fl|keeps freezing|freezes|won't show up|isn't showing up|doesn't show up|is missing|is messed up|stopped working|is glitching|has a blank window|is not loading|is acting up|won't start|gives me an error|isn't in my list|is not in fl)"
+add("FIXPLUG @P", f"""
+    (my |the |){{Q}} {BRK}( in fl| anymore| in fl studio| again| when i open it|)
+    (fix|repair|troubleshoot|help me fix|sort out|figure out) (my |the |){{Q}}( plugin| vst| for me|)
+    why (doesn't|won't|isn't|does|is) (my |the |){{Q}} (work|working|open|opening|load|loading|show up|showing up|crash|crashing|broken|freezing|missing|keep crashing)( in fl| anymore|)
+    (what's|what is) wrong with (my |the |){{Q}}( plugin| vst|)
+    (i can't|can't|cannot|i cant) (find|open|load|get|see|use|get to open) (my |the |){{Q}}( in fl| in my list| to open| to work|)
+    (i installed|i just installed|i downloaded|i just bought) {{Q}} (but|and) (it's not there|fl doesn't see it|it won't show up|it doesn't work|it won't open|it's not in fl|it crashes)
+    (get|make) (my |the |){{Q}} (to work|work|working|work again|show up)
+    fl (can't|doesn't|won't) (find|see|load|open) (my |the |){{Q}}
+""", 1.7)
+add("FIXPLUG", """
+    (which|what) (plugins|of my plugins|vsts) (are|is) (broken|not working|crashing|messed up|bad|missing)
+    (fix|repair|check|troubleshoot) (all |)(my |the |)(broken |bad |missing |)(plugins|vsts|plugin)( for me| that don't work|)
+    (my|some|some of my|half my|a few) (plugins|vsts) (don't work|won't open|won't load|aren't working|are broken|are missing|keep crashing|aren't showing up|don't show up)( in fl| anymore|)
+    (do i have|are there) (any |)(broken|bad|missing) (plugins|vsts)
+    (a|this|my|one) plugin {BRK}
+""".replace("{BRK}", BRK), 0.9)
+
+# ---- the screen
+add("SCREEN", """
+    (what's|what is|whats) (on|up on) (my |the |)screen( right now|)
+    (look at|check|see|read|watch|view) (my |the |)(screen|window|fl window|fl screen)( and tell me what's wrong| and help me| for me| real quick|)
+    (can|do) you see (my |the |)(screen|window|fl|fl studio|this window|what i see|what i'm looking at|what i'm doing|this popup|this error)
+    (what|which) (window|plugin|screen|menu|thing) (is|am) (this|i in|i on|i looking at|open|that)( right now|)
+    what am i (looking at|pointing at|hovering over|seeing)( right now| here|)
+    (what does|what's) this (error|message|popup|pop up|box|warning|window|button|knob|screen) (say|mean|do|for|about)
+    (i got|there's|fl gave me|i'm getting|it's showing) (a|an|this) (error|weird message|popup|warning|message)( on my screen| in fl|)
+    (what's|what is) (this|that) (button|knob|window|menu|thing|error|icon|popup)( on my screen| in fl| here|)
+    (help me with|explain) (this|what's on my) (screen|window|error|menu|popup)
+    take a look at (this|my screen|what i'm doing|what i have open)
+""", 2.2)
+add("WHERE @X", f"""
+    (where is|where's|wheres|where do i find|where can i find|where the hell is|i can't find|cant find|i can't see) (the |){{X}} (button|knob|menu|option|setting|window|tab|switch|slider|icon|section)( in fl| on my screen| on here| in this window|)
+    (where is|where's|find|point to|point me to|show me) (the |){{X}} on (my |the |)screen
+    (show me|point out|highlight|circle) where (the |){{X}} (is|button is|knob is|menu is)
+    (find|point at|highlight|circle|point me to) (the |){{X}} (button|knob|menu|option|setting|tab|switch|slider)( for me|)
+    which (button|knob|menu) is (the |){{X}}
+""", 2.0)
+add("CANT HEAR", f"""
+    how (does|do|is|are) (my |the |){{Z}} (sound|sounding|coming across|sound to you|sound right now)
+    (check|listen to|hear|take a listen to|give a listen to|analyze|have a listen to|tell me about the sound of) (my |the |){{Z}}( for me| real quick| and tell me what you hear| for problems|)
+    how do i sound( right now| on this| to you|)
+    (is|are) (my |the |){{Z}} too (harsh|muddy|loud|quiet|bright|dull|boomy|thin|dynamic|compressed|sibilant)( to you|)
+    how (loud|quiet|bright|dynamic) (is|are) (my |the |)(mix|song|master|whole song|vocal recording|recording)( right now|)
+    (does|do) (my |the |){{Z}} (sit|sit right|sit well|fit|cut through|clip)( in the mix| right|)( to you|)
+    (what do|do) you hear( in my mix| on my vocal| wrong| right now| in my voice|)
+    (is|are) (my |the |){{Z}} clipping
+    (tell me|what's) what you hear( in the mix| on my vocal|)
+    (what's|what is) (sticking out|jumping out|wrong with the sound|off about the sound)( in my mix| of my vocal| to you|)
+    use your ears( on my vocal| on the mix| on this|)
+""", 1.8)
+
 OFF = """
 (what's|what is) the (weather|temperature|forecast|time|date|score|news)( today| in {W}| tomorrow| right now|)
 (who|what|where|when|why|how) (is|was|are|were|did|does) (the |a |my |)({W}|president|moon|biggest {W}|first {W}|best {W}|{W} {W})( today| in {W}| so {W}| born| called| made of|)
@@ -813,6 +949,32 @@ hustle grind success loyalty heartbreak betrayal freedom faith jealousy growing 
 hungry tired green purple yellow quickly slowly maybe never always yesterday tomorrow because although""".split()
 
 
+# ---- words that fill the plugin slots
+CONTROLS = """threshold;threshold;threshold;ratio;ratio;attack;attack;release;release;retune speed;retune speed;retune speed;humanize;mix;mix;mix;wet;dry wet;dry/wet;wetness;wet level;dry level;blend;decay;decay;decay time;reverb time;
+room size;size;pre delay;pre-delay;predelay;feedback;feedback;delay time;time;drive;drive;saturation amount;cutoff;cutoff;filter cutoff;filter;low cut;high cut;high pass;low pass;resonance;q;gain;makeup gain;make up gain;output;
+output gain;output level;input;input gain;knee;range;depth;depth;amount;intensity;ceiling;tone;warmth;width;rate;detune;formant;throat;damping;diffusion;modulation;lookahead;hold;sustain;wobble;noise;
+distortion;flutter;air;presence;body;high shelf;low shelf;band 1 gain;band 2 frequency;band 3 gain;frequency;peak reduction;flex tune;natural vibrato;vibrato;tracking;voices;glide;portamento;stereo width;density;character;
+punch;sidechain;sidechain amount;crossover;dither;smoothing;grit;crush;bias;color;early reflections;stereo spread;swing;macro 1;macro 2;osc 1 level;reverb mix;chorus mix;freeze""".replace("\n", "").split(";")
+FXKINDS = "compressor;compressor;comp;reverb;reverb;reverb;verb;delay;delay;echo;de-esser;deesser;limiter;limiter;gate;noise gate;saturator;chorus;doubler;autotune;autotune;auto-tune;auto tune;pitch correction;distortion;bus compressor;multiband compressor;plate reverb;stereo widener;bitcrusher;flanger;phaser;tape delay;expander".split(";")
+EFFECTS = "reverb;reverb;reverb;verb;delay;delay;echo;autotune;autotune;auto-tune;auto tune;compression;compression;saturation;distortion;chorus;de-essing;pitch correction;tuning effect;limiting;reverb;hall reverb;slap delay;tape saturation;flanger;phaser".split(";")
+PLUGINS = """auto-tune pro;autotune pro;auto-tune artist;autotune evo;auto-tune access;melodyne;waves tune;waves tune real time;graillon;graillon 2;pitcher;newtone;little alterboy;pro-q;pro-q 3;pro q 3;pro q 4;pro-c 2;pro c 2;pro-r;pro-r 2;pro-l 2;
+pro l 2;pro-ds;pro-g;pro-mb;saturn 2;timeless 3;volcano 3;fabfilter;fabfilter pro q;cla-76;cla 76;cla-2a;cla 2a;cla vocals;cla-3a;1176;la-2a;la2a;ssl bus comp;ssl channel;ssl g master;rvox;r-vox;rcomp;renaissance compressor;l1;l2;l3;
+c1;c4;c6;h-delay;h delay;h-comp;h-reverb;vocal rider;waves de-esser;rbass;s1 imager;doubler 2;ott;serum;serum 2;vital;massive;massive x;kontakt;omnisphere;nexus;nexus 4;sylenth;sylenth1;purity;electra;electrax;flex;harmor;
+sytrus;gms;3x osc;fpc;directwave;gross beat;halftime;half time;portal;looperator;effectrix;valhalla;valhalla room;valhalla vintage verb;valhalla plate;valhalla delay;valhalla shimmer;valhalla supermassive;supermassive;echoboy;decapitator;
+little plate;microshift;crystallizer;soundtoys;effect rack;devil-loc;radiator;primal tap;rc-20;rc 20;rc20;rc-20 retro color;cymatics origin;origin;diablo;ozone;ozone 11;ozone 10;neutron;neutron 4;nectar;nectar 4;rx;rx 10;trash 2;
+izotope imager;vocalsynth;raum;replika;guitar rig;transient master;supercharger;vocal doubler;fresh air;slate digital;vmr;fg-x;fruity limiter;fruity compressor;fruity reeverb;fruity reeverb 2;reeverb 2;fruity delay 3;delay 3;fruity delay bank;
+fruity parametric eq 2;parametric eq 2;eq 2;fruity love philter;love philter;maximus;soundgoodizer;fruity multiband compressor;edison;vocodex;fruity peak controller;fruity stereo shaper;fruity fast dist;fruity blood overdrive;hyper chorus;
+luxeverb;vfx sequencer;distructor;convolver;fruity convolver;transient processor;spreader;black hole;blackhole;eventide;h3000;ultratap;crispytuner;voicemod;clarity vx;clarity;soothe;soothe 2;gullfoss;trackspacer;kickstart;kickstart 2;
+lfo tool;camelcrusher;camel crusher;tal chorus;tal reverb;tdr nova;nova;tdr kotelnikov;voxengo span;span;youlean;youlean loudness meter;youlean meter;ssl native;sausage fattener;dada life;endless smile;shaperbox;shaperbox 3;pancake;
+arcade;output portal;thermal;movement;analog lab;pigments;arturia;korg m1;triton;roland zenology;zenology;keyscape;trilian;labs;spitfire labs;bbc symphony;addictive drums;battery;battery 4;maschine;reason rack;spire;hive;hive 2;diva;
+avenger;dune 3;rapid;ana 2;synthmaster;phase plant;mt power drum kit;sitala;sforzando;dexed;surge;surge xt;helm;tyrell;zebra;scaler;scaler 2;captain chords;melody sauce;nicky romero kickstart;antares;harmony engine;avox;waves;uad;
+universal audio;plugin alliance;bx digital;shadow hills;townhouse;vsc-2;black box;black box hg-2;kelvin;fuse audio;softube;tube-tech;saturation knob;klanghelm;ivgi;dc1a;mjuc;t-racks;amplitube;bias fx;neural dsp;archetype""".replace("\n", "").split(";")
+SPOTS = """export;render;save;tempo;bpm;metronome;record;recording filter;snap;playlist;piano roll;channel rack;mixer;browser;options;file;tools;view;help;patterns;add;settings;midi settings;audio settings;buffer;buffer length;input;output;audio input;
+mixer input;insert input;send;sidechain;fader;pan;mute;solo;arm;arm record;disk;polarity;stereo separation;routing;plugin manager;manage plugins;find installed plugins;swing;graph editor;step sequencer;loop record;countdown;count in;
+typing keyboard;undo;history;zoom;slip;slice;paint;draw;delete;bypass;threshold;retune speed;ratio;attack;release;mix;gain;low cut;preset;presets;key;scale;humanize;quantize;transport;stop;play;pattern mode;song mode;master pitch;cpu meter;wait for input;time stretch;stretch mode;fade in;crossfade;make unique;split by channel;consolidate;close;ok;install;sign in;activate;continue""".replace("\n", "").split(";")
+HEARD = "mix;mix;mix;vocal;vocal;vocals;vocals;voice;voice;lead vocal;lead vox;song;beat;master;low end;recording;take;track;hook vocals;lead".split(";")
+
+
 # ---- turning patterns into sentences ------------------------------------------
 
 def expand(s, rng):
@@ -851,6 +1013,25 @@ def gibberish(rng):
     return "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(3, 7)))
 
 
+def plugin_name(rng):
+    """A product, now and then one nobody has heard of, since new ones come out every week."""
+    r = rng.random()
+    if r < 0.8:
+        return rng.choice(PLUGINS)
+    word = gibberish(rng)
+    return word + rng.choice(["", "", " 2", " pro", " verb", " comp", " one", " x", " 3"]) if r < 0.95 else rng.choice(GENERAL) + rng.choice([" verb", " comp", " box", " pro", " tune", " synth"])
+
+
+SLOTS = {
+    "C": lambda r: r.choice(CONTROLS),
+    "P": lambda r: r.choice(FXKINDS) if r.random() < 0.45 else plugin_name(r),
+    "E": lambda r: r.choice(EFFECTS),  # said as an amount: "more reverb"
+    "Q": plugin_name,  # named products only: "how do I use a compressor" is a question about compression
+    "X": lambda r: r.choice(SPOTS),
+    "Z": lambda r: r.choice(HEARD),
+}
+
+
 def fill(pattern, meaning, rng):
     """-> (text, meaning, {slot: (start, end)})"""
     s = re.sub(r" +", " ", expand(pattern, rng)).strip()
@@ -872,6 +1053,11 @@ def fill(pattern, meaning, rng):
             v = rng.choice(KEYS)
         elif k == "W":
             v = rng.choice(GENERAL)
+        elif k in SLOTS:
+            v = SLOTS[k](rng)
+            if out.endswith(("the ", "my ")) and v.startswith(("the ", "my ", "a ")):
+                v = v.split(" ", 1)[1]
+            k = {"E": "P", "Q": "P"}.get(k, k)
         else:
             v = gibberish(rng)
         spans[k] = (len(out), len(out) + len(v))
@@ -884,7 +1070,7 @@ def fill(pattern, meaning, rng):
 PRE = ["yo", "ok", "okay", "ok so", "hey", "can you", "could you", "please", "can you please", "man", "bro", "aye", "alright", "i think", "maybe", "um", "now", "let's", "go ahead and", "i need you to", "i want you to", "hey can you", "yo can you", "just", "first", "actually", "so", "also", "real quick", "nah", "honestly", "i feel like", "ngl"]
 POST = ["please", "bro", "man", "for me", "real quick", "thanks", "now", "fam", "if you can", "right now", "though", "lol", "ok", "yo", "dawg"]
 JOIN = [" and ", " and ", " and ", ", ", ", ", " then ", " and then ", ", then ", ". ", " but ", " also ", " and also ", " ", ", and "]
-ACTION = ("VOL", "PAN", "MUTE", "UNMUTE", "SOLO", "UNSOLO", "STYLE", "PUNCH", "START", "PREROLL", "FEEL", "TEMPO", "EQ")
+ACTION = ("VOL", "PAN", "MUTE", "UNMUTE", "SOLO", "UNSOLO", "STYLE", "PUNCH", "START", "PREROLL", "FEEL", "TEMPO", "EQ", "KNOB", "POWER")
 
 
 def typo(w, rng):

@@ -2,6 +2,7 @@
 // It behaves like device_AutioEngineer.py on top of a fake transport.
 
 import { Emitter } from './emitter.mjs';
+import { reading } from '../core/plugincontrol/knobs.mjs';
 import { flSupport } from '../core/versions.mjs';
 
 export class SimulatorAdapter extends Emitter {
@@ -14,6 +15,14 @@ export class SimulatorAdapter extends Emitter {
     this.connected = false;
     this.mixer = [['Master', 0], ['Lead Vox', 1], ['Double', 2], ['Ad-libs', 3], ['Beat', 4]].map(([name, index]) => ({ index, name, db: 0, pan: 0, muted: false, solo: false, width: 0, eq: [{ gain: 0, freq: 100 }, { gain: 0, freq: 1000 }, { gain: 0, freq: 8000 }] }));
     this.rack = ['Kick', 'Clap', 'Hat', 'Open Hat', '808'].map((name, index) => ({ index, name, type: 0 }));
+    // Plugins to try requests on: [control, position, reading]
+    const ms = (max) => (v) => `${(max * v).toFixed(1)} ms`;
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    this.plugs = [
+      { index: 1, slot: 0, name: 'Auto-Tune Pro', mix: 1, knobs: [['Retune Speed', 0.1, (v) => (v * 400).toFixed(0)], ['Humanize', 0.2, (v) => (v * 100).toFixed(0)], ['Mix', 1, pct]] },
+      { index: 1, slot: 1, name: 'Fruity Compressor', mix: 1, knobs: [['Threshold', 0.8, (v) => `${(v * 60 - 60).toFixed(1)} dB`], ['Ratio', 0.1, (v) => `${(1 + 29 * v).toFixed(1)}:1`], ['Gain', 0.5, (v) => `${(v * 60 - 30).toFixed(1)} dB`], ['Attack', 0.05, ms(400)], ['Release', 0.05, ms(4000)]] },
+      { index: 1, slot: 2, name: 'Fruity Reeverb 2', mix: 1, knobs: [['Low cut', 0.1, (v) => `${(v * 3000).toFixed(0)} Hz`], ['Decay', 0.2, (v) => `${(0.1 + v * 19.9).toFixed(1)} s`], ['Predelay', 0, ms(1000)], ['Wet level', 0.3, pct]] },
+    ];
     this.patterns = []; // { pat, name, rows: { channel: hits } }
   }
 
@@ -82,7 +91,7 @@ export class SimulatorAdapter extends Emitter {
 
   // --- mixer and pattern orders, answered like the FL script does ---
   async list(name) {
-    return structuredClone(name === 'tracks' ? this.mixer : this.rack);
+    return name === 'plugins' ? this.plugs.map(({ index, slot, name: n }) => ({ index, slot, name: n })) : structuredClone(name === 'tracks' ? this.mixer : this.rack);
   }
 
   async order(type, f = {}) {
@@ -95,7 +104,24 @@ export class SimulatorAdapter extends Emitter {
       track[key] = value;
       return { prev: String(prev) };
     };
+    const plug = f.plugin && this.plugs.find((p) => p.index === f.index && p.slot === f.slot && p.name === f.plugin);
+    if (f.plugin && !plug) throw new Error('That plugin isn\'t where it was. Try again.');
     switch (type) {
+      case 'knobs': return { ...Object.fromEntries(plug.knobs.map(([name, v, text], i) => [`k${String(i).padStart(2, '0')}`, `${i}:${v.toFixed(5)}:${text(v).replaceAll(':', ' ')}:${name}`])), next: '-1' };
+      case 'turnknob': {
+        const k = plug.knobs[f.param];
+        const [, before, text] = k;
+        const read = (v) => reading(text(v)).n;
+        k[1] = Math.min(1, Math.max(0, 'by' in f ? before + Number(f.by) : 'value' in f ? Number(f.value) : before));
+        if ('goal' in f) {
+          const steps = Array.from({ length: 4001 }, (_, i) => i / 4000);
+          k[1] = steps.reduce((a, b) => (Math.abs(read(b) - f.goal) < Math.abs(read(a) - f.goal) ? b : a));
+          if (Math.abs(read(k[1]) - f.goal) > Math.max(1, Math.abs(f.goal) * 0.15)) { k[1] = before; throw new Error(`It only goes from ${read(0)} to ${read(1)}.`); }
+        }
+        return { prev: String(before), was: text(before), value: String(k[1]), now: text(k[1]) };
+      }
+      case 'look': return { window: 'Fruity Compressor (Insert 1)', plugin: 'Fruity Compressor', index: '1', slot: '1', hint: '' };
+      case 'plugmix': { const prev = String(plug.mix); plug.mix = Number(f.level); return { prev, level: String(plug.mix) }; }
       case 'nudge': {
         const was = track.db;
         track.db = Math.min(5.6, Math.round((track.db + Number(f.db)) * 10) / 10);

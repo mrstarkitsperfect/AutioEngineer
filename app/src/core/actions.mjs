@@ -77,6 +77,24 @@ export function cleanAction(a) {
       const width = int(a.width, -100, 100);
       return track && width !== null ? { type: 'width', track, width } : null;
     }
+    case 'knob': {
+      // to: what the plugin should read. at: 'max' or 'min'. Otherwise way and size.
+      const control = text(a.control, 40);
+      const plugin = text(a.plugin, 60);
+      if (!control && !plugin) return null;
+      const out = { type: 'knob', control, plugin, track: track || null };
+      if (a.to !== undefined && Number.isFinite(Number(a.to))) return { ...out, to: Number(a.to), unit: text(a.unit, 10) };
+      if (a.at === 'max' || a.at === 'min') return { ...out, at: a.at };
+      return { ...out, way: a.way === 'DOWN' ? 'DOWN' : 'UP', size: ['SMALL', 'BIG'].includes(a.size) ? a.size : 'MED' };
+    }
+    case 'plug': {
+      const plugin = text(a.plugin, 60);
+      return plugin ? { type: 'plug', plugin, track: track || null, on: a.on !== false } : null;
+    }
+    case 'getwriter':
+      return { type: 'getwriter' };
+    case 'pluginfix': // one of the fixes the last look at a plugin came up with
+      return typeof a.id === 'string' && a.text ? { type: 'pluginfix', id: a.id, text: text(a.text, 200) } : null;
     case 'tempo': {
       const bpm = Number(a.bpm);
       return bpm >= 40 && bpm <= 250 ? { type: 'tempo', bpm: Math.round(bpm * 10) / 10 } : null;
@@ -113,6 +131,16 @@ export function describeAction(a) {
     case 'solo': return `${a.on ? 'Solo' : 'Unsolo'} ${a.track}`;
     case 'eq': return `${a.track}: EQ ${dbText(a.db)} around ${a.hz} Hz (${EQ_BANDS[a.band].label})`;
     case 'width': return `${a.track}: ${widthText(a.width)}`;
+    case 'knob': {
+      const where = [a.plugin, a.track].filter(Boolean).join(' on ');
+      const what = [where, a.control].filter(Boolean).join(': ') || 'plugin';
+      if (a.to !== undefined) return `${what} to ${a.to}${a.unit ? ` ${a.unit}` : ''}`;
+      if (a.at) return `${what} all the way ${a.at === 'max' ? 'up' : 'down'}`;
+      return `${what} ${a.way === 'DOWN' ? 'down' : 'up'}${a.size === 'SMALL' ? ' a little' : a.size === 'BIG' ? ' a lot' : ''}`;
+    }
+    case 'plug': return `Turn ${a.on ? 'on' : 'off'} ${a.plugin}${a.track ? ` on ${a.track}` : ''}`;
+    case 'pluginfix': return a.text;
+    case 'getwriter': return 'Download the lyric writer (2.5 GB, once)';
     case 'tempo': return `Set the project tempo to ${a.bpm} BPM`;
     case 'beat': return `Write ${a.patterns.length} pattern${a.patterns.length === 1 ? '' : 's'} for "${a.name}": ${a.patterns.map((p) => p.name).join(', ')}`;
     case 'lyrics': return `Add ${a.lines.length} line${a.lines.length === 1 ? '' : 's'} to the lyric sheet${a.section ? ` under [${a.section}]` : ''}`;

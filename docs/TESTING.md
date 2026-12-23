@@ -172,7 +172,40 @@ Put the AutioEngineer Bridge on your vocal insert, and a second one on the **Mas
 
 It only speaks up about clear problems, so "nothing stands out" on a rough mix is worth telling me about, with what you hear yourself.
 
-## 11. What to send back
+## 11. Plugins, and seeing the screen (build 0.5)
+
+Install the FL script again from Settings and restart FL (script 0.4.0). Load a compressor, a reverb and your pitch correction on the vocal insert.
+
+| Do | You should see |
+|---|---|
+| `what plugins are on my vocal` | The ones you loaded, by name |
+| `set the retune speed to 20` | The knob moves in the plugin's own window, and the answer shows the old and new number |
+| `a little less reverb`, then `undo` | The mix knob goes down, then back |
+| `turn off the compressor` | In FL, that slot's mix knob goes to zero. `turn the compressor back on` brings it back |
+| `how do i use` and a plugin's name | What it does, how it's set now, and where to start |
+| `fix` and the name of a plugin that gives you trouble | What's wrong and, when there is something to do, a plan to approve |
+| Leave a plugin's window or an error open and type `what's on my screen` | What it is and what to do about it |
+| `where is the metronome button` or any word you can see in FL | Where it is, with a purple ring around it for 5 seconds |
+
+Some plugins share no knobs, or share them without numbers. Autio says so. Write down which ones.
+
+## 12. Writing lyrics (build 0.5)
+
+The first time, Autio asks to download the lyric writer: 2.5 GB, once, free. You can keep working while it comes in.
+
+| Do | You should see |
+|---|---|
+| `what rhymes with money` | Rhymes right away, no download needed |
+| `write me a hook about missing my mom` | Lines appear one at a time, in pairs that rhyme. It can take a minute |
+| `another one` | A different draft of the same thing |
+| Press **Do it** | The lines go on your lyric sheet under `[Hook]`. `undo` takes them out |
+| `write a second verse` | It keeps to the story that's already on your sheet |
+| `i'm stuck, what should i rap about` | Three questions about your own life |
+| Ask for lyrics while you're recording | It says no until the take is over |
+
+Write down how long a hook took and whether FL crackled while it was writing.
+
+## 13. What to send back
 
 - Your FL Studio version (it's in the purple pill at the top of the panel).
 - Which steps didn't match "Expected", and what you saw instead. A screenshot helps.

@@ -42,6 +42,7 @@ class FakeFL:
         self.pattern = 1
         self.pattern_names = {1: "Melody"}
         self.grid = {}  # (pattern, channel, step) -> {param: value}
+        self.slot_mix = {}
         self.plugs = {(3, 0): ("Vintage Comp", [  # (mixer track, slot) -> name, [[control, position, reading], ...]
             ["Threshold", 1.0, lambda v: "%.1f dB" % (v * 60 - 60)],
             ["", 0.0, lambda v: ""],
@@ -59,6 +60,10 @@ class FakeFL:
         return self.eq.setdefault((i, band), [0.5, 0.3])
 
     def rec_event(self, event, value, flags):
+        if event >= 1000:  # a mixer slot's mix knob
+            if flags != 4:
+                self.slot_mix[event] = value
+            return self.slot_mix.get(event, 12800)
         assert (event, flags) == (5, 3)
         self.tempo = value
 
@@ -123,6 +128,7 @@ class FakeFL:
             },
             "mixer": {
                 "trackCount": lambda: 127,
+                "getTrackPluginId": lambda i, s: ((i << 6) + s) << 16,
                 "isTrackArmed": lambda i: i in fl.armed,
                 "getTrackName": lambda i: fl.names.get(i, "Insert %d" % i),
                 "getCurrentTempo": lambda: fl.tempo,
@@ -167,10 +173,14 @@ class FakeFL:
                 "setPatternName": lambda n, name: fl.pattern_names.__setitem__(n, name),
             },
             "general": {"getVersion": lambda: fl.api, "getRecPPQ": lambda: fl.ppq, "processRECEvent": fl.rec_event},
-            "midi": {"REC_Tempo": 5, "REC_Control": 1, "REC_UpdateControl": 2},
+            "midi": {"REC_Tempo": 5, "REC_Control": 1, "REC_UpdateControl": 2, "REC_GetValue": 4, "REC_Plug_MixLevel": 1000},
             "ui": {
                 "getVersion": lambda mode=4: {0: 26, 1: 1, 4: "Producer Edition v26.1.6"}.get(mode, 0),
                 "setHintMsg": lambda msg: None,
+                "getFocusedFormCaption": lambda: "Vintage Comp (Insert 3)",
+                "getFocusedPluginName": lambda: "Vintage Comp",
+                "getFocusedFormID": lambda: 3 * 4194304,
+                "getHintMsg": lambda: "Threshold | -12 dB",
             },
             "arrangement": {"addAutoTimeMarker": lambda t, n: fl.markers.append((t, n))},
         }
@@ -369,6 +379,16 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.fl.plugs[(3, 0)][1][4][1], 0.0)
         self.assertEqual(self.turn(3, "Mystery", "by=0.1")["value"], "0.600000")
         self.assertEqual(self.turn(3, "Threshold", "by=0.1")["ok"], "0")
+
+    def test_a_mixer_effect_can_be_turned_off_and_back(self):
+        r = self.did("plugmix|id=1|index=3|slot=0|plugin=Vintage Comp|level=0")
+        self.assertEqual((r["prev"], r["level"]), ("1.00000", "0.00000"))
+        self.assertEqual(self.did("plugmix|id=1|index=3|slot=0|plugin=Vintage Comp|level=" + r["prev"])["level"], "1.00000")
+
+    def test_it_tells_what_is_in_front(self):
+        r = self.did("look|id=1")
+        self.assertEqual((r["plugin"], r["index"], r["slot"]), ("Vintage Comp", "3", "0"))
+        self.assertEqual(r["hint"], "Threshold   -12 dB")
 
     def test_readings(self):
         for text, want in (("1.2 kHz", 1200), ("0.5 s", 500), ("-inf dB", -200), ("4.0:1", 4), ("35 %", 35), ("On", None), ("-3,5 dB", -3.5)):

@@ -285,6 +285,9 @@ def main():
     print(f"{sum(p.numel() for p in model.parameters()):,} numbers to learn, {V} meaning words", flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.02, betas=(0.9, 0.98))
     peak, warm = 1.6e-3, 400
+    if "--more" in sys.argv:  # a few thousand steps on top of the last training, after adding patterns
+        model.load_state_dict(torch.load(ckpt))
+        peak = 5e-4
     q = mp.Queue(60)
     kids = [mp.Process(target=producer, args=(100 + i, q, 96), daemon=True) for i in range(2)]
     for k in kids:
@@ -314,7 +317,7 @@ def main():
             best.load_state_dict(avg)
             score(best, verbose=step == steps)
             torch.save(avg, ckpt)
-            save(best)
+    save(best)  # only at the end, so the app never picks up a half-trained model
     for k in kids:
         k.terminate()
 

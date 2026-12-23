@@ -53,14 +53,13 @@ export const FIXES = {
   NARROW: 'Keep the kick, 808 and lead vocal in the middle, so it still works on a phone.',
 };
 
-export const WHO = 'I\'m Autio, AutioEngineer\'s own AI. I run on this computer, with no internet and nothing to pay per question. I can move faders, pan, mute, solo, EQ, width and tempo, set up your next take or punch, write and change drum patterns, and tell you how to fix what sounds off. With the AutioEngineer Bridge on a track I can listen to it too. I can\'t write lyrics, place clips on the playlist or load plugins.';
+export const WHO = 'I\'m Autio, AutioEngineer\'s own AI. I run on this computer, with no internet and nothing to pay per question. I can move faders, pan, mute, solo, EQ, width and tempo, set up your next take or punch, write and change drum patterns, and tell you how to fix what sounds off. I can turn the knobs on plugins you have loaded, explain them, and look into ones that don\'t work. I can look at your screen when you ask, and with the AutioEngineer Bridge on a track I can listen to it. I can\'t place clips on the playlist or load plugins.';
 
 export const CANT = {
   PLACE: 'FL doesn\'t let a script put patterns on the playlist, so that part is yours: pick the pattern and paint it in. The names I give them say where they go.',
-  PLUGIN: 'I can\'t load sounds, plugins or new tracks into FL. Drop it in yourself and name the insert, then I can take it from there. Effects for your voice can go in through the Mix tab.',
+  PLUGIN: 'I can\'t load sounds, plugins or new tracks into FL. Drop it in yourself, then I can turn its knobs and tell you what they do. Effects for your voice can go in through the Mix tab.',
   FILE: 'I don\'t open or save projects. Press Ctrl+S in FL, or Ctrl+N there to save it as a new version.',
   DELETE: 'I never delete anything from your project. If you want something gone, take it out in FL yourself. If you mean my last change, say "undo".',
   HEAR: 'I hear through the AutioEngineer Bridge. Put it on your vocal insert, and one on the Master to hear the whole song, then ask me again while it plays. Until then, tell me what bothers you, like "my vocal sounds muddy", and I\'ll suggest the fix.',
 };
 
-export const LYRICS = 'Writing lyrics is past me for now, and I\'d rather say so than hand you bad bars. If you\'re stuck: say the one thing the song is about in a plain sentence and use that as the last line of the hook, then mumble the melody over the beat and fill in words that fit the rhythm.';

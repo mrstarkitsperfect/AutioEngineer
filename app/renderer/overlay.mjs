@@ -197,6 +197,9 @@ async function makeAdapter() {
   return new FLStudioAdapter({ midiAccess, ports: settings.midiPorts });
 }
 
+let penNews = () => {}; // the lyric writer's percent or next line
+ae.onPen?.((news) => penNews(news));
+
 async function startSession() {
   if (adapter) adapter.stopAdapter?.();
   adapter = await makeAdapter();
@@ -207,6 +210,15 @@ async function startSession() {
     adapter,
     askAi,
     ears: { bridges: () => ui.bridges, request: (id, order) => ae.bridgeRequest(id, order), listen: (order) => ae.earsListen(order) },
+    eyes: { look: () => ae.screenLook(), point: (box) => ae.screenPoint(box) },
+    pen: {
+      ready: () => ae.penReady(),
+      get: (told) => { penNews = told; return ae.penGet(); },
+      write: (order, told) => { penNews = told; return ae.penWrite(order); },
+      rhymes: (word) => ae.penRhymes(word),
+      stop: () => ae.penStop(),
+    },
+    fixer: { diagnose: (name) => ae.diagnosePlugin(name), broken: () => ae.brokenPlugins(), fix: (id) => ae.fixPlugin(id), unfix: (id) => ae.unfixPlugin(id) },
     lyrics: { get: () => settings.lyricsText, set: setLyricsText },
     setPreRoll: (bars) => setOption('preRollBars', bars),
     onChange: () => render(true),

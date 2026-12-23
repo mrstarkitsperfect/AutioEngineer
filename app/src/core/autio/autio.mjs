@@ -10,7 +10,8 @@
 import { findTrack } from '../tracks.mjs';
 import { EQ_BANDS } from '../actions.mjs';
 import { compose, tweak } from './composer.mjs';
-import { ANSWERS, CANT, FIXES, LYRICS, WHO } from './knowledge.mjs';
+import { readRequest } from '../writer/request.mjs';
+import { ANSWERS, CANT, FIXES, WHO } from './knowledge.mjs';
 import { Net } from './net.mjs';
 import { words } from './words.mjs';
 
@@ -19,7 +20,7 @@ const toNumber = (s) => (NUMBERS.includes(s) ? NUMBERS.indexOf(s) : Number(s));
 const SIZE = { SMALL: 1, MED: 2, BIG: 4 };
 const PAN = { SMALL: 15, MED: 35, BIG: 100 };
 const SECTIONS = { SEC_HOOK: 'hook', SEC_VERSE: 'verse', SEC_VERSE1: 'verse 1', SEC_VERSE2: 'verse 2', SEC_VERSE3: 'verse 3', SEC_BRIDGE: 'bridge', SEC_INTRO: 'intro', SEC_OUTRO: 'outro', SEC_PREHOOK: 'prehook' };
-const MIXER = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width']);
+const MIXER = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width', 'knob']);
 const SURE = 0.85; // below this, a request waits for a yes even when it is a clear command
 const LOST = 0.4; // below this, better to ask again than to guess
 
@@ -80,6 +81,7 @@ class Work {
     Object.assign(this, { text, mixer, context, recent, beat });
     this.eqAnywhere = context.canEq !== false;
     this.bridged = new Set(context.bridges || []);
+    this.ask = null; // what the app has to go and find out: { plugins }, { screen } or { write }
     this.listen = null; // 'mix' or a track name, when the answer needs a listen first
     this.says = [];
     this.actions = [];
@@ -92,6 +94,7 @@ class Work {
     const out = { reply, actions: this.actions, direct: this.direct && this.actions.length > 0 };
     if (this.control && !this.actions.length) out.control = this.control;
     if (this.listen && !this.actions.length) out.listen = this.listen;
+    if (this.ask && !this.actions.length) Object.assign(out, this.ask);
     return out;
   }
 
@@ -188,7 +191,11 @@ class Work {
 
   onMUTE(ref) { this.toggle('mute', true, ref); }
 
-  onUNMUTE(ref) { this.toggle('mute', false, ref); }
+  onUNMUTE(ref) {
+    // "Turn my de-esser back on" reads like a mute, but nothing on the mixer has that name.
+    if (ref?.said && !/mute/i.test(this.text) && !findTrack(this.mixer, ref.said, this.context.armed).track) { this.onPOWER('ON', ref); return; }
+    this.toggle('mute', false, ref);
+  }
 
   onSOLO(ref) { this.toggle('solo', true, ref); }
 
@@ -238,6 +245,11 @@ class Work {
       else this.say('More of what? Tell me the track.');
       return;
     }
+    if (a.type === 'knob') {
+      const way = (a.way || 'UP') === (back ? 'DOWN' : 'UP') ? 'UP' : 'DOWN';
+      this.add({ type: 'knob', control: a.control, plugin: a.plugin, track: a.track, way, size });
+      return;
+    }
     const key = { volume: 'db', eq: 'db', pan: 'pan', width: 'width' }[a.type];
     if (!key) { this.say('That one is only on or off.'); return; }
     const was = a[key];
@@ -257,6 +269,7 @@ class Work {
     const a = this.last();
     if (!a) { this.say('Flip what? Tell me the track.'); return; }
     if ('on' in a) this.add({ ...a, on: !a.on });
+    else if (a.type === 'knob') this.add({ type: 'knob', control: a.control, plugin: a.plugin, track: a.track, way: a.way === 'DOWN' ? 'UP' : 'DOWN', size: 'BIG' });
     else if (a.type === 'volume' || a.type === 'eq') this.add({ ...a, db: -2 * a.db });
     else this.add({ ...a, [a.type]: -a[a.type] });
   }
@@ -268,6 +281,38 @@ class Work {
     if (a) this.add({ ...a, track: t.name });
     else this.say(`What should I do to ${t.name}?`);
   }
+
+  // ---- plugins ------------------------------------------------------------------
+
+  // "... on my vocal": the track, when they said one that is really there.
+  where() {
+    const said = /\bon (?:the |my )?([a-z][a-z0-9 '-]*?)(?: (?:to|by|up|down|a|at|please|right|now|for|all|off|back)\b.*)?[.?!]*$/i.exec(this.text)?.[1];
+    const { track } = said ? this.find(said) : {};
+    return track?.name || null;
+  }
+
+  onKNOB(...args) {
+    const after = (word) => args[args.indexOf(word) + 1]?.said || '';
+    const control = args.includes('CTRL') ? after('CTRL') : '';
+    const plugin = args.includes('PLUG') ? after('PLUG') : '';
+    const action = { type: 'knob', control, plugin, track: this.where() };
+    if (args.includes('TO')) {
+      const n = after('TO');
+      const unit = new RegExp(`${n.replace('.', '\\.')}\\s*(%|percent|khz|hz|k|ms|milliseconds?|seconds?|secs?|s|db|decibels?)(?![a-z])`, 'i').exec(this.text)?.[1] || '';
+      this.add({ ...action, to: toNumber(n), unit });
+    } else if (args.includes('MAX') || args.includes('MIN')) this.add({ ...action, at: args.includes('MAX') ? 'max' : 'min' });
+    else this.add({ ...action, way: args.includes('DOWN') ? 'DOWN' : 'UP', size: ['SMALL', 'BIG'].find((s) => args.includes(s)) || 'MED' });
+  }
+
+  onPOWER(way, ref) { if (ref?.said) this.add({ type: 'plug', plugin: ref.said, track: this.where(), on: way !== 'OFF' }); }
+
+  onABOUT(ref) { this.ask = { plugins: { do: 'explain', plugin: ref?.said || '', track: this.where() } }; }
+
+  onFIXPLUG(ref) { this.ask = { plugins: { do: 'fix', plugin: ref?.said || '' } }; }
+
+  onSCREEN() { this.ask = { screen: { do: 'look' } }; }
+
+  onWHERE(ref) { this.ask = { screen: { do: 'find', what: ref?.said || '' } }; }
 
   // ---- beats --------------------------------------------------------------------
 
@@ -437,6 +482,7 @@ class Work {
   onQA(topic) { this.say(ANSWERS[topic] || ANSWERS.MIXORDER); }
 
   onINFO(what, ref) {
+    if (what === 'PLUGINS') { this.ask = { plugins: { do: 'list', track: this.where() } }; return; }
     if (what === 'TEMPO') {
       const bpm = Number(this.context.tempo);
       this.say(bpm ? `Your project is at ${bpm} BPM.` : 'I can\'t see the tempo yet. Check that FL is connected.');
@@ -463,7 +509,7 @@ class Work {
     return lead && this.bridged.has(lead.name) ? lead.name : 'mix';
   }
 
-  onLYRICS() { this.say(LYRICS); }
+  onLYRICS() { this.ask = { write: readRequest(this.text) }; }
 
   onWHO() { this.say(WHO); }
 

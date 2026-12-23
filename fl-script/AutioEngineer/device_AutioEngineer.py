@@ -59,6 +59,7 @@ STEP_PITCH = 0          # midi.pPitch
 STEP_VELOCITY = 1       # midi.pVelocity
 DONT_PROMPT_NAME = 2    # midi.FFNEP_DontPromptName
 KNOB_CHUNK = 16         # plugin controls per message
+MIX_FULL = 12800        # a slot's mix knob all the way up
 KNOB_LAST = 4096        # past this, FL lists MIDI messages instead of a VST's controls
 LIST_CHUNK = 12         # names per message, so one SysEx never gets huge
 
@@ -438,6 +439,34 @@ class Bridge:
         return {"prev": "%.6f" % before, "was": was, "value": "%.6f" % plugins.getParamValue(param, index, slot),
                 "now": self.shown(param, index, slot)}
 
+    def order_look(self, f):
+        """What is in front in FL, and what the mouse is on (FL's own hint)."""
+        out = {
+            "window": safe(ui.getFocusedFormCaption, "") or "",
+            "plugin": safe(ui.getFocusedPluginName, "") or "",
+            "hint": safe(ui.getHintMsg, "") or "",
+        }
+        form = safe(ui.getFocusedFormID, -1)
+        if out["plugin"] and isinstance(form, int) and form >= 0:
+            if form >= 65536 or (form == 0 and safe(lambda: plugins.isValid(0, 0), False)):  # on the mixer
+                out["index"], out["slot"] = form // 4194304, (form // 65536) % 64
+            else:
+                out["index"], out["slot"] = form, -1
+        return out
+
+    def order_plugmix(self, f):
+        """How much of a mixer effect you hear: 0 is off (dry), 1 is all of it. FL keeps this per slot."""
+        index, slot = self.plugin_arg(f)
+        if slot < 0:
+            raise Refused("That one makes the sound itself, so mute its channel instead.")
+        event = mixer.getTrackPluginId(index, slot) + midi.REC_Plug_MixLevel
+        before = general.processRECEvent(event, 0, midi.REC_GetValue)
+        want = int(round(MIX_FULL * min(1.0, max(0.0, to_float(f.get("level"), 1.0)))))
+        general.processRECEvent(event, want, midi.REC_Control | midi.REC_UpdateControl)
+        if general.processRECEvent(event, 0, midi.REC_GetValue) != want:
+            raise Refused("FL didn't let me turn that slot.")
+        return {"prev": "%.5f" % (before / float(MIX_FULL)), "level": "%.5f" % (want / float(MIX_FULL))}
+
     def track_arg(self, f):
         index = to_int(f.get("track"), -1)
         if not 0 <= index < (safe(mixer.trackCount, 0) or 0):
@@ -747,6 +776,8 @@ ORDERS = {
     "setwidth": Bridge.order_setwidth,
     "knobs": Bridge.order_knobs,
     "turnknob": Bridge.order_turnknob,
+    "plugmix": Bridge.order_plugmix,
+    "look": Bridge.order_look,
     "seteq": Bridge.order_seteq,
     "puteq": Bridge.order_puteq,
     "newpattern": Bridge.order_newpattern,
