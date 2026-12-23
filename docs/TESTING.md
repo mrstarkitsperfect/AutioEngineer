@@ -10,7 +10,7 @@ It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (t
 
 Pick one.
 
-**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.3.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
+**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.4.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
 
 **B. Run from the code.** Install [Node.js 22 LTS](https://nodejs.org), then in a terminal:
 
@@ -38,7 +38,7 @@ The connection card on the Session tab counts the messages going each way and sa
 
 1. In FL, open **Options > File** and look at **User data folder**. The script must be in `<that folder>\FL Studio\Settings\Hardware\AutioEngineer`. If the app didn't put it there, click **Pick FL's folder** and choose that folder. Then restart FL, because FL only finds new scripts when it starts.
 2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. FL may put the Output `AutioEngineer to FL` on the same port too; that's fine since script 0.1.2, which ignores its own messages coming back.
-3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.2.0 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
+3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.3.0 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
 
 ## 3. First run and overlay
 
@@ -114,7 +114,9 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 | Save the FL project, close and reopen it | The chain comes back inside the Bridge |
 | Record a take with the chain on | Tell me whether the recorded clip is **dry** (no effects) or **wet** (with the chain). |
 
-## 8. Engineer tab (build 0.3)
+## 8. Engineer tab (build 0.4)
+
+Install the FL script again from Settings and restart FL Studio first. This build needs script 0.3.0.
 
 Use a copy of a project for this part. Name a few mixer inserts first, such as "Lead Vox", "Double" and "Beat". Keep FL's mixer visible so you can watch it move.
 
@@ -128,9 +130,15 @@ Use a copy of a project for this part. Name a few mixer inserts first, such as "
 | Put a kick, clap, hat and 808 in the Channel Rack, then `make a trap beat in F minor` | Two new patterns, "AE Trap Hook" and "AE Trap Verse", with steps filled in. Your own patterns are unchanged |
 | Click **Play the pattern** | FL plays it. Check that the 808 changes notes and that its pitch sounds right |
 | `undo` | The steps are gone and the pattern names are back |
-| Settings > AI: paste a Claude API key, **Turn on** | It says On. A wrong key gets a clear message |
-| `my vocal feels buried, what would you do?` | A short answer with a numbered plan. Nothing moves until **Do it** |
-| `write me four lines for the hook` | You can read the lines in the plan. **Do it** adds them to the Lyrics tab |
+| `turn the beat way down` | The beat drops 4 dB right away |
+| `my vocal feels buried` | A short answer with a numbered plan. Nothing moves until you click **Do it** or type `yes` |
+| `a little more`, then `do the same to the double` | It carries on from the last move |
+| `check my mix` | It looks at your faders and suggests a list of moves |
+| `my vocal sounds muddy` | On newer FL versions it offers an EQ cut on the insert. On FL 21 it tells you what to turn by hand |
+| `make a dark drill beat in C# minor`, then `the hats are too busy` | Three new patterns, then a new version (v2) with fewer hats |
+| `set the tempo to 92`, then `undo` | FL's tempo changes and goes back. Use a project without tempo automation |
+| Turn your internet off and ask it anything | It still answers |
+
 
 FL has no way for a script to place patterns on the playlist, so paint them in yourself.
 

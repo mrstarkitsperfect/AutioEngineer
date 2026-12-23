@@ -24,6 +24,7 @@ import math
 
 import device
 import transport
+import midi
 import mixer
 import channels
 import patterns
@@ -31,7 +32,8 @@ import general
 import ui
 import arrangement
 
-SCRIPT_VERSION = "0.2.0"
+SCRIPT_VERSION = "0.3.0"
+EQ_API = 35  # first scripting version with the mixer EQ
 HEADER = bytes([0xF0, 0x7D, 0x41, 0x45])  # 7D = non-commercial ID, "AE"
 FOOTER = bytes([0xF7])
 
@@ -108,6 +110,18 @@ def fader_guess(value, delta_db):
     """Fader position that is `delta_db` away from `value`, on FL's fader curve."""
     gain = (math.exp(value * math.log(11)) - 1) * 10 ** (delta_db / 20.0)
     return min(1.0, max(0.0, math.log(1 + gain) / math.log(11)))
+
+
+def home_in(put, read, want):
+    """Turn a 0-1 knob until its reading (which rises with the knob) is `want`."""
+    low, high = 0.0, 1.0
+    for _ in range(14):
+        middle = (low + high) / 2
+        put(middle)
+        if read() < want:
+            low = middle
+        else:
+            high = middle
 
 
 def parse_hits(text):
@@ -373,6 +387,54 @@ class Bridge:
             mixer.soloTrack(index, want)
         return {"prev": before}
 
+    def order_settempo(self, f):
+        self.not_while_recording()
+        bpm = to_float(f.get("bpm"))
+        if not 10 <= bpm <= 522:
+            raise Refused("FL's tempo goes from 10 to 522 BPM.")
+        before = mixer.getCurrentTempo() / 1000.0
+        general.processRECEvent(midi.REC_Tempo, int(round(bpm * 1000)), midi.REC_Control | midi.REC_UpdateControl)
+        return {"prev": "%.3f" % before, "bpm": "%.3f" % (mixer.getCurrentTempo() / 1000.0)}
+
+    def order_setwidth(self, f):
+        """Stereo separation knob: -1 is mono, 0 is untouched, 1 is widest."""
+        index = self.track_arg(f)
+        before = mixer.getTrackStereoSep(index)
+        mixer.setTrackStereoSep(index, min(1.0, max(-1.0, to_float(f.get("value")))))
+        return {"prev": "%.4f" % before}
+
+    def eq_arg(self, f):
+        index = self.track_arg(f)
+        if safe(general.getVersion, 0) < EQ_API or not hasattr(mixer, "setEqGain"):
+            raise Refused("This FL Studio version doesn't let me turn the mixer EQ. Newer ones do.")
+        band = to_int(f.get("band"), -1)
+        if not 0 <= band < mixer.getEqBandCount():
+            raise Refused("The mixer EQ has no such band.")
+        return index, band
+
+    def order_seteq(self, f):
+        """Move one band of the insert's built-in EQ by `db`, around `hz`."""
+        index, band = self.eq_arg(f)
+        gain, freq = mixer.getEqGain(index, band), mixer.getEqFrequency(index, band)
+        was = mixer.getEqGain(index, band, 1)
+        # FL takes knob positions, not dB or Hz, so home in on the reading we want.
+        if to_float(f.get("hz")):
+            home_in(lambda v: mixer.setEqFrequency(index, band, v), lambda: mixer.getEqFrequency(index, band, 1), to_float(f.get("hz")))
+        home_in(lambda v: mixer.setEqGain(index, band, v), lambda: mixer.getEqGain(index, band, 1), was + to_float(f.get("db")))
+        if abs(mixer.getEqGain(index, band, 1) - min(18.0, max(-18.0, was + to_float(f.get("db"))))) > 1:
+            mixer.setEqGain(index, band, gain)
+            mixer.setEqFrequency(index, band, freq)
+            raise Refused("The EQ didn't follow, so I put it back.")
+        return {"prevgain": "%.6f" % gain, "prevfreq": "%.6f" % freq, "was": "%.1f" % was,
+                "db": "%.1f" % mixer.getEqGain(index, band, 1), "hz": "%d" % mixer.getEqFrequency(index, band, 1)}
+
+    def order_puteq(self, f):
+        """Put one EQ band back to exact knob positions (used by undo)."""
+        index, band = self.eq_arg(f)
+        mixer.setEqGain(index, band, min(1.0, max(0.0, to_float(f.get("gain"), 0.5))))
+        mixer.setEqFrequency(index, band, min(1.0, max(0.0, to_float(f.get("freq"), 0.5))))
+        return {}
+
     def not_while_recording(self):
         if self.job or safe(transport.isRecording, False):
             raise Refused("Not while recording. Stop the take first.")
@@ -567,6 +629,10 @@ ORDERS = {
     "setpan": Bridge.order_setpan,
     "setmute": Bridge.order_setmute,
     "setsolo": Bridge.order_setsolo,
+    "settempo": Bridge.order_settempo,
+    "setwidth": Bridge.order_setwidth,
+    "seteq": Bridge.order_seteq,
+    "puteq": Bridge.order_puteq,
     "newpattern": Bridge.order_newpattern,
     "steps": Bridge.order_steps,
     "clearsteps": Bridge.order_clearsteps,

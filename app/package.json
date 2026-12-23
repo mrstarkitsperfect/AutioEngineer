@@ -1,7 +1,7 @@
 {
   "name": "autioengineer",
   "productName": "AutioEngineer",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "AI recording engineer overlay for your DAW. Prototype: FL Studio.",
   "type": "module",
   "main": "main.mjs",
@@ -51,8 +51,5 @@
       "category": "public.app-category.music",
       "identity": null
     }
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "1.25.0"
   }
 }

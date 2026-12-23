@@ -12,7 +12,7 @@ export class SimulatorAdapter extends Emitter {
     this.job = null;
     this.recorded = [];
     this.connected = false;
-    this.mixer = [['Master', 0], ['Lead Vox', 1], ['Double', 2], ['Ad-libs', 3], ['Beat', 4]].map(([name, index]) => ({ index, name, db: 0, pan: 0, muted: false, solo: false }));
+    this.mixer = [['Master', 0], ['Lead Vox', 1], ['Double', 2], ['Ad-libs', 3], ['Beat', 4]].map(([name, index]) => ({ index, name, db: 0, pan: 0, muted: false, solo: false, width: 0, eq: [{ gain: 0, freq: 100 }, { gain: 0, freq: 1000 }, { gain: 0, freq: 8000 }] }));
     this.rack = ['Kick', 'Clap', 'Hat', 'Open Hat', '808'].map((name, index) => ({ index, name, type: 0 }));
     this.patterns = []; // { pat, name, rows: { channel: hits } }
   }
@@ -105,6 +105,21 @@ export class SimulatorAdapter extends Emitter {
       case 'setpan': return swap('pan', Number(f.value));
       case 'setmute': return swap('muted', Boolean(Number(f.on)));
       case 'setsolo': return swap('solo', Boolean(Number(f.on)));
+      case 'setwidth': return swap('width', Number(f.value));
+      case 'settempo': {
+        const prev = String(this.fl.tempo);
+        this.fl.tempo = Number(f.bpm);
+        this.pushState();
+        return { prev, bpm: String(this.fl.tempo) };
+      }
+      case 'seteq': {
+        const band = track.eq[f.band];
+        const r = { prevgain: String(band.gain), prevfreq: String(band.freq), was: band.gain.toFixed(1) };
+        band.gain = Math.max(-18, Math.min(18, band.gain + Number(f.db)));
+        if (Number(f.hz)) band.freq = Number(f.hz);
+        return { ...r, db: band.gain.toFixed(1), hz: String(band.freq) };
+      }
+      case 'puteq': track.eq[f.band] = { gain: Number(f.gain), freq: Number(f.freq) }; return {};
       case 'newpattern': {
         const pat = this.patterns.length + 1;
         this.patterns.push({ pat, name: f.name, rows: {} });

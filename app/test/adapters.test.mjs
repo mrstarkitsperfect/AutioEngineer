@@ -104,7 +104,7 @@ test('orders and lists: answers find who asked, old scripts and silence are expl
   await assert.rejects(a.order('setmute', {}), /not connected/);
   midi.fromFl('hello', { major: 21, ppq: 96, script: '0.1.2' });
   await assert.rejects(a.list('tracks'), /older AutioEngineer script/);
-  midi.fromFl('hello', { major: 21, ppq: 96, script: '0.2.0' });
+  midi.fromFl('hello', { major: 21, ppq: 96, script: '0.3.0' });
 
   const mute = a.order('setmute', { track: 3, on: 1 });
   const pan = a.order('setpan', { track: 3, value: 0.5 });

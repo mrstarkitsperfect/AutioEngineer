@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { Autio } from '../src/core/autio/autio.mjs';
 import { Engineer } from '../src/core/engineer.mjs';
 import { Session } from '../src/core/session.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
@@ -104,7 +106,6 @@ test('AI plans wait for a yes, run once, and cannot record', async () => {
   });
   await engineer.tell('my vocal feels buried');
   assert.equal(asked.context.mixer[1].name, 'Lead Vox');
-  assert.equal(asked.context.lyrics, '[Verse]\nfirst line');
   assert.equal(last().plan.length, 2, 'the go was dropped');
   assert.equal(track('Lead Vox').db, 0, 'nothing moves before the yes');
   const id = last().id;
@@ -132,5 +133,59 @@ test('stop works while the AI is thinking', async () => {
 test('without AI, unknown requests get examples', async () => {
   const { engineer, last } = setup();
   await engineer.tell('make it sound expensive');
-  assert.match(last().text, /turn on AI in Settings/);
+  assert.match(last().text, /Try something like/);
+});
+
+test('eq, width and tempo moves land, and undo puts them back', async () => {
+  const moves = [{ type: 'eq', track: 'Lead Vox', band: 'mid', db: -3, hz: 300 }, { type: 'width', track: 'Beat', width: 20 }, { type: 'tempo', bpm: 92 }];
+  const { engineer, adapter, track, last } = setup({ askAi: async () => ({ reply: '', actions: moves, direct: true }) });
+  await engineer.tell('do those three things');
+  assert.deepEqual([track('Lead Vox').eq[1].gain, track('Beat').width, adapter.fl.tempo], [-3, 0.2, 92]);
+  assert.match(last().text, /EQ -3 dB around 300 Hz.*20% wider.*Tempo 140 to 92 BPM/);
+  for (let i = 0; i < 3; i += 1) await engineer.tell('undo');
+  assert.deepEqual([track('Lead Vox').eq[1], track('Beat').width, adapter.fl.tempo], [{ gain: 0, freq: 1000 }, 0, 140]);
+});
+
+// With the real model from here on.
+const autio = new Autio(fs.readFileSync(new URL('../src/core/autio/autio.bin', import.meta.url)));
+const real = (more = {}) => setup({ askAi: async (r) => autio.ask(structuredClone(r)), ...more });
+
+test('Autio: a clear ask happens right away, a suggestion waits for a yes', async () => {
+  const { engineer, track, last } = real();
+  await engineer.tell('turn the beat way down');
+  assert.equal(track('Beat').db, -4);
+  await engineer.tell('my vocal feels buried');
+  assert.equal(last().planState, 'waiting');
+  assert.equal(track('Lead Vox').db, 0);
+  await engineer.tell('yes');
+  assert.equal(track('Lead Vox').db, 1.5);
+  await engineer.tell('put it back how it was');
+  assert.match(last().text, /^Undid/);
+});
+
+test('Autio: follow-ups remember the last move', async () => {
+  const { engineer, track } = real();
+  await engineer.tell('bring the lead vox up 2 db');
+  await engineer.tell('a little more');
+  assert.equal(track('Lead Vox').db, 3);
+  await engineer.tell('do the same to the double');
+  assert.equal(track('Double').db, 1);
+});
+
+test('Autio: writes a beat, then changes it', async () => {
+  const { engineer, adapter } = real();
+  await engineer.tell('cook up a dark drill beat in c sharp minor');
+  assert.deepEqual(adapter.patterns.map((p) => p.name), ['AE Dark Drill Hook', 'AE Dark Drill Verse', 'AE Dark Drill Intro']);
+  const hats = adapter.patterns[0].rows[2].split(' ').length;
+  await engineer.tell('the hats are too busy');
+  assert.equal(adapter.patterns[3].name, 'AE Dark Drill v2 Hook');
+  assert.ok(adapter.patterns[3].rows[2].split(' ').length < hats);
+});
+
+test('Autio never starts a take, however it is asked', async () => {
+  const { engineer, session } = real();
+  for (const t of ['start recording now', 'im ready lets record', 'can you hit record for me', 'lets lay it down']) {
+    await engineer.tell(t);
+    assert.equal(session.job, null, t);
+  }
 });

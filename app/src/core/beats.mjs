@@ -76,6 +76,31 @@ const STYLES = {
     hook: { kick: 'X...X...X...X...', snare: '...x..x....x..x.', hat: 'x.x.x.x.x.x.x.x.', bass: ['X..x..x.X..x..x.', [0, 0, 0, -2, -2, 0]] },
     verse: { kick: 'X.......X.......', snare: '...x..x....x..x.', bass: ['X.......X.......', [0, -2]] },
   },
+  afro: {
+    label: 'Afrobeats', bpm: 105,
+    hook: { kick: 'X.....x.X.....x.', snare: '...x..x....x..o.', hat: 'x.xxx.x.x.xxx.x.', perc: '..o..o.o..o..o.o', bass: ['X..x....X..x..x.', [0, 0, -2, -2, 3]] },
+    verse: { kick: 'X.......X.....x.', snare: '...x..x....x....', hat: 'x.x.x.x.x.x.x.x.', bass: ['X..x....X.......', [0, 0, -2]] },
+  },
+  phonk: {
+    label: 'Phonk', bpm: 130,
+    hook: { kick: 'X..x..X...x..x..', clap: '....X.......X...', hat: 'x.x.x.x.x.x.x.xx', perc: 'X..x..x.x..x..x.', bass: ['X..x..X...x..x..', [0, 0, 3, 1, -2]] },
+    verse: { kick: 'X.....X...x.....', clap: '....X.......X...', hat: 'x.x.x.x.x.x.x.x.', bass: ['X.....X...x.....', [0, 0, 1]] },
+  },
+  lofi: {
+    label: 'Lo-fi', bpm: 80,
+    hook: { kick: 'X......xX.......', snare: '....x..o....x...', hat: 'o.x.o.x.o.x.o.xo', bass: ['x......xx.......', [0, -2, -4]] },
+    verse: { kick: 'X.......x.......', snare: '....x.......x...', hat: 'o...o...o...o...', bass: ['x.......x.......', [0, -4]] },
+  },
+  westcoast: {
+    label: 'West Coast', bpm: 94,
+    hook: { kick: 'X..x..x.X..x....', clap: '....X.......X...', hat: 'x.x.x.x.x.x.x.x.', perc: '..o...o...o...oo', bass: ['X..x..x.X..x..x.', [0, 0, 3, 5, 3, 0]] },
+    verse: { kick: 'X..x....X.......', clap: '....X.......X...', hat: 'x.x.x.x.x.x.x.x.', bass: ['X..x....X..x....', [0, 0, 3, 0]] },
+  },
+  plugg: {
+    label: 'Plugg', bpm: 150,
+    hook: { kick: 'X.....x....x..x.', clap: '........X.......', hat: 'x.x.x.x.xxx.x.x.', perc: '...o..o....o....', openhat: '......o.......o.', bass: ['X.....x....x..x.', [0, 0, 5, 3]] },
+    verse: { kick: 'X..........x....', clap: '........X.......', hat: 'x.x.x.x.x.x.x.x.', bass: ['X..........x....', [0, -2]] },
+  },
 };
 
 const STYLE_WORDS = [

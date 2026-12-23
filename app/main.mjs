@@ -1,5 +1,5 @@
 // AutioEngineer desktop app: Electron main process.
-import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog, safeStorage } from 'electron';
+import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -11,7 +11,7 @@ import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
 import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDir } from './src/core/flpaths.mjs';
 import { testAll, applyTests, testable, cacheKey } from './src/core/plugintest.mjs';
 import { BridgeLink } from './src/core/bridgelink.mjs';
-import { Brain, MODEL } from './src/core/brain.mjs';
+import { Autio } from './src/core/autio/autio.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke-test');
@@ -374,59 +374,23 @@ function reuseTests(scan) {
   return Object.keys(outcomes).length ? applyTests(scan, outcomes) : scan;
 }
 
-// ---- AI (the Engineer tab) --------------------------------------------------
-// The artist's own Claude API key, encrypted with the computer's keychain. It stays in
-// this process: the windows can set or remove it, but never read it back.
-const brain = new Brain();
-let memoryKey = null; // used when this computer can't encrypt: gone when the app closes
-const keyFile = () => userFile('ai-key.bin');
+// ---- Autio, our own AI (the Engineer tab) -----------------------------------
+// Runs right here on the artist's computer: no key, no internet, nothing to pay per use.
+let autio = null;
+// Build 0.3 could store a paid AI key. It isn't used any more, so don't leave it lying around.
+const forgetOldKey = () => fs.rmSync(userFile('ai-key.bin'), { force: true });
 
-function readKey() {
-  if (memoryKey) return memoryKey;
+function askAi(request) {
   try {
-    return safeStorage.decryptString(fs.readFileSync(keyFile()));
-  } catch {
-    return null;
-  }
-}
-
-const aiStatus = () => ({ hasKey: Boolean(readKey()), remembered: !memoryKey, model: MODEL });
-
-async function setAiKey(raw) {
-  const key = String(raw || '').trim();
-  if (!/^sk-ant-[\w-]{10,}$/.test(key)) return { ok: false, error: 'That does not look like a Claude API key. It starts with "sk-ant-".' };
-  try {
-    await brain.checkKey(key);
+    autio ||= new Autio(fs.readFileSync(new URL('./src/core/autio/autio.bin', import.meta.url)));
+    return { ok: true, answer: autio.ask(request) };
   } catch (err) {
-    return { ok: false, error: err.message };
-  }
-  // Drop the old key first, so a new one that can't be saved never leaves the old one behind.
-  forgetAiKey();
-  if (safeStorage.isEncryptionAvailable()) fs.writeFileSync(keyFile(), safeStorage.encryptString(key), { mode: 0o600 });
-  else memoryKey = key;
-  return { ok: true, ...aiStatus() };
-}
-
-function forgetAiKey() {
-  memoryKey = null;
-  fs.rmSync(keyFile(), { force: true });
-  return aiStatus();
-}
-
-async function askAi(request) {
-  const key = readKey();
-  if (!key) return { ok: false, error: 'Turn on AI in Settings first.' };
-  try {
-    return { ok: true, answer: await brain.ask(key, request) };
-  } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: `Autio had a problem: ${err.message}` };
   }
 }
 
 function wireIpc() {
-  ipcMain.handle('ai:status', () => aiStatus());
-  ipcMain.handle('ai:setKey', (_e, key) => setAiKey(key));
-  ipcMain.handle('ai:forgetKey', () => forgetAiKey());
+  forgetOldKey();
   ipcMain.handle('ai:ask', (_e, request) => askAi(request));
   ipcMain.handle('settings:get', () => store.get());
   ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
@@ -510,6 +474,7 @@ app.whenReady().then(async () => {
         ok = await overlay.webContents.executeJavaScript('Boolean(window.__aeReady && window.ae && !window.ae.dev)');
         if (!ok) await new Promise((r) => setTimeout(r, 100));
       }
+      ok &&= askAi({ text: 'turn my vocal down a bit' }).ok; // the AI's model loads here too
       console.log(`SMOKE ${ok ? 'OK' : 'FAIL'}`);
       app.exit(ok ? 0 : 1);
     });

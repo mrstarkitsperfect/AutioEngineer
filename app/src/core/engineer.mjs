@@ -1,18 +1,23 @@
 // The Engineer: takes what the artist typed, turns it into moves, carries them out in the
 // DAW, and keeps a log where every move can be undone.
 //
-//  * Clear commands ("vocal up 2 dB") run right away, with no AI.
-//  * Anything else goes to the AI, which answers with a plan. The plan waits for "Do it".
-//  * The AI can't start, stop or keep a take. Only the artist's own words or buttons can.
+//  * Set phrases ("vocal up 2 dB", "go") are matched word for word and run right away.
+//  * Everything else goes to Autio, our own AI (autio/). What the artist plainly asked for
+//    runs right away; what Autio suggests waits for "Do it".
+//  * Autio can't start, stop or keep a take. Only the artist's own words or buttons can.
 
-import { cleanAction, describeAction, panText } from './actions.mjs';
+import { cleanAction, describeAction, dbText, panText, widthText, EQ_BANDS } from './actions.mjs';
 import { mapRoles, ROLES } from './beats.mjs';
 import { parseCommand, EXAMPLES } from './commands.mjs';
 import { findTrack } from './tracks.mjs';
 
 const CONTROL = new Set(['go', 'stop', 'redo', 'keep', 'double', 'undo', 'playbeat']);
 const KEEP_MESSAGES = 60;
-const HISTORY = 8; // earlier messages the AI sees
+const EQ_API = 35; // FL scripting version that can turn the mixer EQ (EQ_API in the FL script)
+const MIXER_MOVES = new Set(['volume', 'pan', 'mute', 'solo', 'eq', 'width']);
+const AI_CONTROLS = new Set(['undo', 'playbeat']); // the only buttons Autio may press
+const YES = /^(yes|yeah|yep|yup|yes please|do it|do that|go ahead|sure|ok do it|okay do it|bet)[.! ]*$/i;
+const NO = /^(no|nah|nope|no thanks|skip it|don't|dont)[.! ]*$/i;
 
 const SECTION_ALIASES = { chorus: 'hook', prechorus: 'prehook' };
 const sectionKey = (s) => {
@@ -21,7 +26,7 @@ const sectionKey = (s) => {
 };
 
 export class Engineer {
-  // lyrics: { get(): text, set(text) }   askAi: async ({ text, history, context }) => { reply, actions }
+  // lyrics: { get(): text, set(text) }   askAi: async ({ text, context, recent, beat }) => { reply, actions, direct, control }
   constructor({ session, adapter, lyrics, askAi = null, setPreRoll = null, onChange = () => {} }) {
     this.session = session;
     this.adapter = adapter;
@@ -33,6 +38,8 @@ export class Engineer {
     this.log = []; // { id, text, state: 'done' | 'undone', undo }
     this.busy = false;
     this.lastPattern = null;
+    this.recent = []; // the last mixer moves made or suggested, for "a bit more"
+    this.beat = null; // the last beat written, for "more hats"
     this.n = 0;
   }
 
@@ -82,24 +89,53 @@ export class Engineer {
       return true;
     }
     if (this.busy) return false;
-    const history = this.messages.filter((m) => !m.bad).slice(-HISTORY).map((m) => ({
-      from: m.from,
-      text: m.plan ? `${m.text}\n[Plan ${m.planState === 'done' ? 'carried out' : 'not carried out'}: ${m.plan.map((p) => [p.text, ...(p.action.lines || [])].join(' / ')).join('; ')}]` : m.text,
-    }));
+    const waiting = this.messages[this.messages.length - 1];
     this.say('me', text);
+    if (waiting?.planState === 'waiting') {
+      if (YES.test(text)) return this.approve(waiting.id);
+      if (NO.test(text)) {
+        this.dismiss(waiting.id);
+        this.say('ae', 'Okay, leaving it.');
+        return true;
+      }
+    }
     return this.exclusive(async () => {
-      if (actions) {
+      if (actions && (!this.askAi || await this.knowsTracks(actions))) {
         await this.run(actions);
         return;
       }
       if (!this.askAi) {
-        this.say('ae', `I didn't catch that one. Try something like: ${EXAMPLES.map((e) => `"${e}"`).join(', ')}. For anything in your own words, turn on AI in Settings.`);
+        this.say('ae', `I didn't catch that one. Try something like: ${EXAMPLES.map((e) => `"${e}"`).join(', ')}.`);
         return;
       }
-      const answer = await this.askAi({ text, history, context: await this.context() });
-      const plan = (answer.actions || []).map(cleanAction).filter(Boolean).map((action) => ({ action, text: describeAction(action) }));
+      const answer = await this.askAi({ text, context: await this.context(), recent: this.recent, beat: this.beat });
+      const moves = (answer.actions || []).map(cleanAction).filter(Boolean);
+      if (!moves.length && AI_CONTROLS.has(answer.control)) {
+        await this.run([{ type: answer.control }]);
+        return;
+      }
+      if (moves.length && answer.direct) {
+        await this.run(moves, answer.reply);
+        return;
+      }
+      this.remember(moves);
+      const plan = moves.map((action) => ({ action, text: describeAction(action) }));
       this.say('ae', answer.reply || 'Here is the plan.', plan.length ? { plan, planState: 'waiting' } : {});
     });
+  }
+
+  // "turn the beat way down" can read as a track called "beat way". When a set phrase
+  // names a track that isn't there, Autio gets a go at the sentence instead.
+  async knowsTracks(actions) {
+    const named = actions.filter((a) => a.track);
+    if (!named.length) return true;
+    const tracks = await this.adapter.list('tracks');
+    return named.every((a) => findTrack(tracks, a.track, this.session.daw.armed).track);
+  }
+
+  remember(actions) {
+    const moves = actions.filter((a) => MIXER_MOVES.has(a.type));
+    if (moves.length) this.recent = moves;
   }
 
   // "Do it" on an AI plan. Each plan runs once.
@@ -136,14 +172,15 @@ export class Engineer {
       armed: s.daw.armed.map((a) => a.name),
       mixer: tracks.map((t) => ({ name: t.name, db: t.db, pan: Math.round(t.pan * 100), muted: t.muted })),
       channelRack: channels.map((c) => c.name),
-      lyrics: this.lyrics.get() || '',
+      canEq: !(s.daw.api < EQ_API),
     };
   }
 
   // ---- carrying moves out -------------------------------------------------------
 
   // Stops at the first move that fails, and says what was already done.
-  async run(actions) {
+  async run(actions, after = '') {
+    this.remember(actions);
     const done = [];
     for (const action of actions) {
       try {
@@ -154,7 +191,7 @@ export class Engineer {
         return;
       }
     }
-    this.say('ae', done.filter(Boolean).join(' '));
+    this.say('ae', [...done, after].filter(Boolean).join(' '));
   }
 
   act(action) {
@@ -300,6 +337,30 @@ export class Engineer {
     return `${text}.`;
   }
 
+  async do_eq({ track, band, db, hz }) {
+    const t = await this.target(track);
+    const b = EQ_BANDS[band].band;
+    const r = await this.adapter.order('seteq', { ...t, band: b, db, hz });
+    const text = `${t.name} EQ ${dbText(db)} around ${r.hz} Hz`;
+    this.record(text, () => this.adapter.order('puteq', { ...t, band: b, gain: r.prevgain, freq: r.prevfreq }));
+    return `${text}.`;
+  }
+
+  async do_width({ track, width }) {
+    const t = await this.target(track);
+    const r = await this.adapter.order('setwidth', { ...t, value: width / 100 });
+    const text = `${t.name} ${widthText(width)}`;
+    this.record(text, () => this.adapter.order('setwidth', { ...t, value: r.prev }));
+    return `${text}.`;
+  }
+
+  async do_tempo({ bpm }) {
+    const r = await this.adapter.order('settempo', { bpm });
+    const text = `Tempo ${Number(r.prev)} to ${bpm} BPM`;
+    this.record(text, () => this.adapter.order('settempo', { bpm: r.prev }));
+    return `${text}.`;
+  }
+
   do_mute(a) {
     return this.toggle(a, 'setmute', a.on ? 'muted' : 'unmuted');
   }
@@ -353,6 +414,7 @@ export class Engineer {
       await takeBack().catch(() => {});
       throw err;
     }
+    this.beat = beat;
     this.record(`Wrote ${names.join(' and ')}`, takeBack);
     const tempo = this.session.daw.tempo;
     return [

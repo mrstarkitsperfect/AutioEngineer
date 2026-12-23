@@ -1,6 +1,9 @@
 // Stand-in for the Electron preload bridge, so the overlay can be opened in a
 // plain browser for design work and automated screenshots. Not used in the app.
 import { STARTER_PRESETS } from '../src/core/presets.mjs';
+import { Autio } from '../src/core/autio/autio.mjs';
+
+let devAutio = null;
 
 const KEY = 'ae-dev-settings';
 const listeners = {};
@@ -97,10 +100,10 @@ export function installDevBridge() {
     },
     installBridge: async () => ({ ok: true, folder: 'C:/Program Files/Common Files/VST3', system: true }),
     onTestProgress: on('plugins:testProgress'), onBridges: on('bridge:list'),
-    aiStatus: async () => ({ hasKey: Boolean(window.__devAi) }),
-    setAiKey: async () => ({ ok: false, error: 'No AI in the design preview.' }),
-    forgetAiKey: async () => ({ hasKey: false }),
-    askAi: async (request) => ({ ok: true, answer: window.__devAi(request) }),
+    askAi: async (request) => {
+      devAutio ||= new Autio(new Uint8Array(await (await fetch('../src/core/autio/autio.bin')).arrayBuffer()));
+      return { ok: true, answer: devAutio.ask(request) };
+    },
     installFlScript: async () => ({ ok: true, paths: ['C:/Users/Artist/OneDrive/Documents/Image-Line/FL Studio/Settings/Hardware/AutioEngineer'] }),
     pickFlUserData: async () => ({ ok: false, canceled: true }),
     openFlScriptFolder: async () => {},

@@ -6,7 +6,6 @@ import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
 import { FL_SUPPORTED } from '../src/core/versions.mjs';
 import { Engineer } from '../src/core/engineer.mjs';
-import { EXAMPLES } from '../src/core/commands.mjs';
 import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
 
 if (!window.ae) {
@@ -108,10 +107,6 @@ const ui = {
   openChoice: null, // id of the dropdown that is open
   chatDraft: '',
   chatFocus: false, // put the cursor back in the Engineer box after a redraw
-  ai: { hasKey: false },
-  aiKeyDraft: '',
-  aiMsg: '',
-  aiBusy: false,
   confirmDelete: null, // preset name waiting for a second click on Delete
 };
 let settings;
@@ -128,7 +123,6 @@ async function init() {
   appInfo = await ae.appInfo();
   ui.scan = await ae.lastScan();
   ui.detected = await ae.detectDaws();
-  ui.ai = await ae.aiStatus();
   ae.onMode((mode) => {
     ui.mode = mode;
     render(true);
@@ -193,11 +187,11 @@ async function startSession() {
   engineer = adapter ? new Engineer({
     session,
     adapter,
+    askAi,
     lyrics: { get: () => settings.lyricsText, set: setLyricsText },
     setPreRoll: (bars) => setOption('preRollBars', bars),
     onChange: () => render(true),
   }) : null;
-  wireAi();
   if (adapter) {
     adapter.on('ports', (p) => {
       ui.ports = p;
@@ -219,14 +213,10 @@ async function startSession() {
   snap = session.snapshot();
 }
 
-// The Engineer only gets the AI when a key is set; plain commands never need it.
-function wireAi() {
-  if (!engineer) return;
-  engineer.askAi = ui.ai.hasKey ? async (request) => {
-    const r = await ae.askAi(request);
-    if (!r.ok) throw new Error(r.error);
-    return r.answer;
-  } : null;
+async function askAi(request) {
+  const r = await ae.askAi(request);
+  if (!r.ok) throw new Error(r.error);
+  return r.answer;
 }
 
 function setLyricsText(text) {
@@ -274,7 +264,7 @@ function structureKey() {
   if (!snap) return `${ui.mode}`;
   const { daw, ...rest } = snap;
   const dawKey = { ...daw, pos: undefined, bar: undefined };
-  const { scan, presetNaming, chatDraft, aiKeyDraft, ...uiRest } = ui;
+  const { scan, presetNaming, chatDraft, ...uiRest } = ui;
   uiRest.naming = presetNaming !== null;
   // The message counters tick every second; they are patched in place (patchLive), so only
   // whether each side has been heard at all changes the layout. Rebuilding every second
@@ -815,10 +805,8 @@ function engineerTab() {
       e.busy ? h('div', { class: 'msg ae muted' }, 'Working on it…') : null)
       : h('div', { class: 'card' },
         h('h3', {}, 'Your engineer'),
-        h('div', { class: 'small muted', style: 'margin-bottom:8px' }, ui.ai.hasKey
-          ? 'Ask in your own words, about the mix, the next take, a beat or your lyrics. You see the plan before anything moves.'
-          : 'Type a command and it happens in FL. To ask in your own words, turn on AI in Settings.'),
-        h('div', { class: 'row wrap' }, EXAMPLES.map((x) => h('button', { class: 'btn sm', onClick: () => sendChat(x) }, x)))),
+        h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Say it in your own words. Clear asks happen right away, and suggestions wait for your yes. Every move can be undone.'),
+        h('div', { class: 'row wrap' }, ['My vocal feels buried', 'Turn the beat way down', 'Make a dark trap beat in F minor', 'Check my mix', 'Punch me in at bar 9 for 2 bars'].map((x) => h('button', { class: 'btn sm', onClick: () => sendChat(x) }, x)))),
     h('div', { class: 'chat-box' }, input,
       h('button', { class: 'btn primary', disabled: e.busy, onClick: () => sendChat(ui.chatDraft) }, 'Send')),
     engineer.lastPattern ? h('button', { class: 'btn sm', disabled: e.busy, onClick: () => sendChat('play the pattern') }, 'Play the pattern') : null,
@@ -831,37 +819,11 @@ function engineerTab() {
   ];
 }
 
-// ---- AI key (Settings) --------------------------------------------------------
-async function saveAiKey() {
-  ui.aiBusy = true;
-  ui.aiMsg = '';
-  render(true);
-  const r = await ae.setAiKey(ui.aiKeyDraft);
-  ui.aiBusy = false;
-  if (r.ok) {
-    ui.aiKeyDraft = '';
-    ui.ai = r;
-    ui.aiMsg = r.remembered ? '' : "This computer can't store the key safely, so you'll need to enter it again next time.";
-    wireAi();
-  } else {
-    ui.aiMsg = r.error;
-  }
-  render(true);
-}
-
 function aiCard() {
   return h('div', { class: 'card' },
-    h('h3', {}, 'AI'),
-    ui.ai.hasKey
-      ? h('div', { class: 'row' }, h('span', { class: 'pill ok' }, 'On'), h('span', { class: 'small muted' }, 'Using your Claude API key'), h('div', { class: 'spacer' }),
-        h('button', { class: 'btn sm', onClick: async () => { ui.ai = await ae.forgetAiKey(); ui.aiMsg = ''; wireAi(); render(true); } }, 'Remove key'))
-      : h('div', {},
-        h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Lets you ask the Engineer in your own words. Needs a Claude API key from ', h('a', { href: 'https://platform.claude.com/settings/keys', target: '_blank' }, 'the Claude Console'), '. It is billed to your account per request, separate from a Claude subscription.'),
-        h('div', { class: 'row' },
-          h('input', { type: 'password', autocomplete: 'off', placeholder: 'sk-ant-…', style: 'flex:1;min-width:0', value: ui.aiKeyDraft, onInput: (e) => { ui.aiKeyDraft = e.target.value; }, onKeydown: (e) => { if (e.key === 'Enter') saveAiKey(); } }),
-          h('button', { class: 'btn sm primary', disabled: ui.aiBusy, onClick: saveAiKey }, ui.aiBusy ? 'Checking…' : 'Turn on'))),
-    ui.aiMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn)' }, ui.aiMsg) : null,
-    h('div', { class: 'small faint', style: 'margin-top:8px' }, 'When you ask in your own words, your message, lyrics, track and sound names, and fader positions go to Claude. Your audio never does. Plain commands stay on this computer.'));
+    h('h3', {}, 'Autio'),
+    h('div', { class: 'row' }, h('span', { class: 'pill ok' }, 'On'), h('span', { class: 'small muted' }, 'AutioEngineer\'s own AI. Free to use, works offline.')),
+    h('div', { class: 'small faint', style: 'margin-top:8px' }, 'It runs on this computer. What you type, your lyrics and your project never leave it.'));
 }
 
 // ---- Takes tab --------------------------------------------------------------

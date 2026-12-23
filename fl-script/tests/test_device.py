@@ -33,6 +33,11 @@ class FakeFL:
         self.pan = {}
         self.muted = set()
         self.solo = set()
+        self.width = {}
+        self.tempo = 140000
+        self.api = 36
+        self.eq = {}  # (track, band) -> [gain, freq] as 0-1 knobs
+        self.eq_stuck = False
         self.rack = ["Kick", "Clap", "Hat", "808"]
         self.pattern = 1
         self.pattern_names = {1: "Melody"}
@@ -42,6 +47,13 @@ class FakeFL:
     def db(self, i):
         # A different curve from the script's guess, to prove it corrects itself.
         return -200.0 if self.vol[i] <= 0 else round(55 * math.log10(self.vol[i] / 0.8), 2)
+
+    def knob(self, i, band):
+        return self.eq.setdefault((i, band), [0.5, 0.3])
+
+    def rec_event(self, event, value, flags):
+        assert (event, flags) == (5, 3)
+        self.tempo = value
 
     def find_empty(self, flags):
         if self.stuck_empty:
@@ -106,7 +118,14 @@ class FakeFL:
                 "trackCount": lambda: 127,
                 "isTrackArmed": lambda i: i in fl.armed,
                 "getTrackName": lambda i: fl.names.get(i, "Insert %d" % i),
-                "getCurrentTempo": lambda: 140000,
+                "getCurrentTempo": lambda: fl.tempo,
+                "getTrackStereoSep": lambda i: fl.width.get(i, 0.0),
+                "setTrackStereoSep": lambda i, v: fl.width.__setitem__(i, v),
+                "getEqBandCount": lambda: 3,
+                "getEqGain": lambda i, b, mode=0: (fl.knob(i, b)[0] - 0.5) * 36 if mode else fl.knob(i, b)[0],
+                "setEqGain": lambda i, b, v: None if fl.eq_stuck else fl.knob(i, b).__setitem__(0, v),
+                "getEqFrequency": lambda i, b, mode=0: 20 * 1000 ** fl.knob(i, b)[1] if mode else fl.knob(i, b)[1],
+                "setEqFrequency": lambda i, b, v: fl.knob(i, b).__setitem__(1, v),
                 "getTrackVolume": lambda i, mode=0: fl.db(i) if mode else fl.vol[i],
                 "setTrackVolume": lambda i, v: fl.vol.__setitem__(i, v),
                 "getTrackPan": lambda i: fl.pan.get(i, 0.0),
@@ -131,7 +150,8 @@ class FakeFL:
                 "getPatternName": lambda n: fl.pattern_names.get(n, "Pattern %d" % n),
                 "setPatternName": lambda n, name: fl.pattern_names.__setitem__(n, name),
             },
-            "general": {"getVersion": lambda: 36, "getRecPPQ": lambda: fl.ppq},
+            "general": {"getVersion": lambda: fl.api, "getRecPPQ": lambda: fl.ppq, "processRECEvent": fl.rec_event},
+            "midi": {"REC_Tempo": 5, "REC_Control": 1, "REC_UpdateControl": 2},
             "ui": {
                 "getVersion": lambda mode=4: {0: 26, 1: 1, 4: "Producer Edition v26.1.6"}.get(mode, 0),
                 "setHintMsg": lambda msg: None,
@@ -353,6 +373,28 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.fl.solo, {3})
         self.did("setpan|track=3|value=-0.3")
         self.assertAlmostEqual(self.fl.pan[3], -0.3)
+
+    def test_tempo_and_width_report_what_they_were(self):
+        self.assertEqual(self.did("settempo|bpm=92.5"), {"ok": "1", "id": "", "prev": "140.000", "bpm": "92.500"})
+        self.assertEqual(self.did("settempo|bpm=9000")["ok"], "0")
+        self.fl.recording = True
+        self.assertEqual(self.did("settempo|bpm=100")["ok"], "0")
+        self.did("setwidth|track=3|value=0.3")
+        self.assertAlmostEqual(self.fl.width[3], 0.3)
+
+    def test_eq_lands_on_db_and_hz_and_goes_back(self):
+        f = self.did("seteq|track=3|band=1|db=-3|hz=300")
+        self.assertEqual((f["was"], f["db"]), ("0.0", "-3.0"))
+        self.assertAlmostEqual(float(f["hz"]), 300, delta=3)
+        self.did("puteq|track=3|band=1|gain=%s|freq=%s" % (f["prevgain"], f["prevfreq"]))
+        self.assertEqual(self.fl.eq[(3, 1)], [0.5, 0.3])
+
+    def test_eq_is_refused_on_old_fl_and_when_it_does_not_follow(self):
+        self.fl.eq_stuck = True
+        self.assertIn("put it back", self.did("seteq|track=3|band=1|db=-3|hz=300")["message"])
+        self.assertEqual(self.fl.eq[(3, 1)], [0.5, 0.3])
+        self.fl.api = 30
+        self.assertEqual(self.did("seteq|track=3|band=1|db=-3")["ok"], "0")
 
     def test_beat_goes_into_an_empty_pattern_and_can_be_cleared(self):
         self.fl.grid[(1, 0, 0)] = {}

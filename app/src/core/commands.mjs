@@ -1,8 +1,8 @@
-// Plain-words commands, understood on this computer with no AI and no internet:
+// Set phrases, matched word for word. These are the only way to start or stop a take:
 // "vocal up 2 dB", "punch me in at bar 9 for 2 bars", "run it back from the hook".
 //
 // All or nothing: if any part of the sentence isn't understood, parseCommand returns null
-// (and the AI gets the whole sentence, if it's set up) instead of doing half of it.
+// (and Autio gets the whole sentence) instead of doing half of it.
 
 import { findStyle, makeBeat } from './beats.mjs';
 

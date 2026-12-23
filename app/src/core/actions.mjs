@@ -1,5 +1,5 @@
 // The moves the Engineer can make, in one shared shape. Typed commands (commands.mjs) and
-// the AI (brain.mjs) both produce these, and engineer.mjs carries them out.
+// the AI (autio/) both produce these, and engineer.mjs carries them out.
 //
 // "go" and the other recording buttons are commands only: the AI can set a take up, but
 // it can never start one. The artist's own go is the ok.
@@ -10,6 +10,10 @@ export const MAX_DB = 12; // biggest single fader move
 const MAX_PATTERNS = 4;
 
 const int = (v, lo, hi) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : null);
+export const EQ_BANDS = { low: { band: 0, hz: 150, label: 'low end' }, mid: { band: 1, hz: 400, label: 'mids' }, high: { band: 2, hz: 8000, label: 'highs' } };
+const SECTION = /^(hook|verse( [1-9])?|bridge|intro|outro|prehook)$/;
+const MAX_EQ = 9; // biggest single EQ move, in dB
+
 const text = (v, max) => String(v ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
 
 function cleanBeat(a) {
@@ -37,12 +41,14 @@ export function cleanAction(a) {
     case 'style':
       return ['one-take', 'punch-in'].includes(a.style) ? { type: 'style', style: a.style } : null;
     case 'punch': {
+      if (SECTION.test(a.section)) return { type: 'punch', section: a.section };
       const inBar = int(a.inBar, 1, 9998);
       const outBar = int(a.outBar, 2, 9999);
       if (!inBar || (outBar && outBar <= inBar)) return null;
       return { type: 'punch', inBar, outBar };
     }
     case 'start': {
+      if (SECTION.test(a.section)) return { type: 'start', section: a.section };
       const bar = int(a.bar, 1, 9999);
       return bar ? { type: 'start', bar } : null;
     }
@@ -62,6 +68,19 @@ export function cleanAction(a) {
     case 'mute':
     case 'solo':
       return track ? { type: a.type, track, on: a.on !== false } : null;
+    case 'eq': {
+      const db = Number(a.db);
+      if (!track || !EQ_BANDS[a.band] || !Number.isFinite(db) || db === 0) return null;
+      return { type: 'eq', track, band: a.band, db: Math.min(MAX_EQ, Math.max(-MAX_EQ, Math.round(db * 10) / 10)), hz: int(a.hz, 30, 16000) || EQ_BANDS[a.band].hz };
+    }
+    case 'width': {
+      const width = int(a.width, -100, 100);
+      return track && width !== null ? { type: 'width', track, width } : null;
+    }
+    case 'tempo': {
+      const bpm = Number(a.bpm);
+      return bpm >= 40 && bpm <= 250 ? { type: 'tempo', bpm: Math.round(bpm * 10) / 10 } : null;
+    }
     case 'beat':
       return cleanBeat(a);
     case 'lyrics': {
@@ -78,18 +97,23 @@ export function panText(pan) {
   return `${Math.abs(pan)}% ${pan < 0 ? 'left' : 'right'}`;
 }
 
+export const widthText = (w) => (w ? `${Math.abs(w)}% ${w > 0 ? 'wider' : 'narrower'}` : 'normal width');
+
 export const dbText = (db) => `${db > 0 ? '+' : ''}${db} dB`;
 
 export function describeAction(a) {
   switch (a.type) {
     case 'style': return `Switch to ${a.style === 'one-take' ? 'One Take It' : 'Punch-In'}`;
-    case 'punch': return a.outBar ? `Set the punch to bars ${a.inBar}-${a.outBar}` : `Set the punch-in to bar ${a.inBar}`;
-    case 'start': return `Start the take at bar ${a.bar}`;
+    case 'punch': return a.section ? `Set the punch to the ${a.section}` : a.outBar ? `Set the punch to bars ${a.inBar}-${a.outBar}` : `Set the punch-in to bar ${a.inBar}`;
+    case 'start': return `Start the take at ${a.section ? `the ${a.section}` : `bar ${a.bar}`}`;
     case 'preroll': return `Set the pre-roll to ${a.bars} bar${a.bars === 1 ? '' : 's'}`;
     case 'volume': return `${a.track}: ${dbText(a.db)}`;
     case 'pan': return `${a.track}: pan ${panText(a.pan)}`;
     case 'mute': return `${a.on ? 'Mute' : 'Unmute'} ${a.track}`;
     case 'solo': return `${a.on ? 'Solo' : 'Unsolo'} ${a.track}`;
+    case 'eq': return `${a.track}: EQ ${dbText(a.db)} around ${a.hz} Hz (${EQ_BANDS[a.band].label})`;
+    case 'width': return `${a.track}: ${widthText(a.width)}`;
+    case 'tempo': return `Set the project tempo to ${a.bpm} BPM`;
     case 'beat': return `Write ${a.patterns.length} pattern${a.patterns.length === 1 ? '' : 's'} for "${a.name}": ${a.patterns.map((p) => p.name).join(', ')}`;
     case 'lyrics': return `Add ${a.lines.length} line${a.lines.length === 1 ? '' : 's'} to the lyric sheet${a.section ? ` under [${a.section}]` : ''}`;
     default: return a.type;

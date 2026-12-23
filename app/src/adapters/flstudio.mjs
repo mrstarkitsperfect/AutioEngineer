@@ -7,7 +7,7 @@ import { flSupport } from '../core/versions.mjs';
 import { Requests } from './requests.mjs';
 
 // The FL script version this app expects (fl-script/AutioEngineer/device_AutioEngineer.py).
-export const SCRIPT_VERSION = '0.2.0';
+export const SCRIPT_VERSION = '0.3.0';
 
 const MIXER_SINCE = [0, 2, 0]; // first script version that takes mixer and pattern orders
 
