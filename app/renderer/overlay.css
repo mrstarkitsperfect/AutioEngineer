@@ -236,3 +236,6 @@ code { background: rgba(0, 0, 0, 0.4); padding: 1px 5px; border-radius: 5px; fon
 .chat-box { display: flex; gap: 8px; align-items: flex-end; }
 .chat-input { flex: 1; min-width: 0; resize: none; user-select: text; }
 summary { cursor: pointer; }
+.voice-bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.voice-bar .btn { display: inline-flex; gap: 6px; align-items: center; }
+.voice-bar .btn svg { width: 14px; height: 14px; display: block; }

@@ -40,6 +40,23 @@ test('a fake Bridge says hello, gets an order and replies', async () => {
   link.stop();
 });
 
+test('sound from a Bridge arrives as numbers', async () => {
+  const link = new BridgeLink({ port: 0 });
+  const got = [];
+  link.onSound = (s) => got.push(s);
+  const client = net.connect(await link.start(), '127.0.0.1');
+  client.write(`${JSON.stringify({ t: 'hello', id: 'b1', chain: [], hears: true })}\n`);
+  const pcm = Buffer.alloc(4);
+  pcm.writeInt16LE(16384, 0);
+  pcm.writeInt16LE(-32768, 2);
+  client.write(`${JSON.stringify({ t: 'sound', id: 'b1', point: 'in', rate: 16000, channels: 1, pcm: pcm.toString('base64') })}\n`);
+  await until(() => got.length);
+  assert.deepEqual([...got[0].pcm], [0.5, -1]);
+  assert.equal(link.list()[0].hears, true);
+  client.destroy();
+  link.stop();
+});
+
 // Full round trip with the real Bridge plugin, when the native build is around
 // (CI builds it; locally: cmake the bridge/ folder and set AE_NATIVE_BUILD).
 const native = process.env.AE_NATIVE_BUILD;
@@ -82,6 +99,27 @@ test('real Bridge: hosts a plugin, sets a control, removes it', { skip: !native 
     assert.equal((await link.request(b.id, { t: 'remove', slot })).ok, true);
     await until(() => link.list()[0]?.chain.length === 0);
     assert.equal((await link.request(b.id, { t: 'nonsense' })).ok, false);
+
+    // It hears the insert (the loader plays a 1 kHz tone), and its own EQ changes the sound.
+    assert.equal(b.hears, true);
+    const last = {};
+    link.onSound = (s) => { last[s.point] = s; };
+    const level = (s) => Math.sqrt(s.pcm.reduce((n, v) => n + v * v, 0) / s.pcm.length);
+    assert.equal((await link.request(b.id, { t: 'listen', point: 'in', on: true, rate: 16000 })).ok, true);
+    assert.equal((await link.request(b.id, { t: 'listen', point: 'out', on: true })).ok, true);
+    await wait(500);
+    assert.equal(last.in.rate, 16000);
+    assert.equal(last.in.channels, 1);
+    assert.ok(Math.abs(level(last.in) - 0.0707) < 0.008, `in ${level(last.in)}`);
+    assert.equal(last.out.channels, 2);
+    const flat = level(last.out);
+    r = await link.request(b.id, { t: 'eq', band: 1, db: 6 });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.prev[1].db, 0);
+    assert.equal(r.eq[1].db, 6);
+    await wait(700);
+    assert.ok(Math.abs(level(last.out) / flat - 2) < 0.15, `EQ changed it ${level(last.out) / flat} times`);
+    assert.equal((await link.request(b.id, { t: 'eq', band: 7, db: 1 })).ok, false);
   } finally {
     child.kill();
     link.stop();

@@ -6,6 +6,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "AppLink.h"
+#include "Eq.h"
+#include "Tap.h"
 
 namespace ae
 {
@@ -59,6 +61,10 @@ public:
     juce::String showEditor (const juce::String& id, bool show);
     juce::var paramsOf (const juce::String& id, juce::String& error);
 
+    juce::String setEq (int band, float db, float hz);
+    juce::var eqJson() const;
+    juce::String listen (const juce::String& point, bool on, int rate);
+
     juce::var chainJson();
     juce::var helloJson();
     juce::String trackName() const;
@@ -68,6 +74,7 @@ public:
     std::function<void()> onChainChanged; // the editor listens (message thread)
 
 private:
+    void runChain (juce::AudioBuffer<float>&, juce::MidiBuffer&);
     void timerCallback() override;        // starts the link once the host keeps us
     void handle (const juce::var& msg);   // message thread
     void chainChanged();
@@ -87,6 +94,26 @@ private:
     juce::String instance;
     juce::String track;
     AppLink link;
+    Eq eq;
+    Tap micTap { "in" };
+    Tap outTap { "out" };
+
+    // Sends what the taps caught, away from both the audio and the message thread.
+    struct Sender : juce::Thread
+    {
+        explicit Sender (BridgeProcessor& b) : Thread ("AutioEngineer ears"), owner (b) {}
+        void run() override
+        {
+            while (! threadShouldExit())
+            {
+                owner.micTap.drain (owner.link, owner.instance, owner.rate);
+                owner.outTap.drain (owner.link, owner.instance, owner.rate);
+                wait (50);
+            }
+        }
+        BridgeProcessor& owner;
+    };
+    Sender sender { *this };
     std::map<juce::String, std::unique_ptr<juce::DocumentWindow>> windows;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (BridgeProcessor)

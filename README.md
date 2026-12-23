@@ -2,7 +2,7 @@
 
 An AI recording, mixing and mastering engineer that sits on top of the DAW you already own and runs the session with you.
 
-This is prototype build 0.4. It controls **FL Studio 2024, 2025 and 2026** on Windows and macOS.
+This is prototype build 0.5. It controls **FL Studio 2024, 2025 and 2026** on Windows and macOS.
 
 ## What's in this build
 
@@ -13,6 +13,7 @@ This is prototype build 0.4. It controls **FL Studio 2024, 2025 and 2026** on Wi
 - **Takes**: every take is labeled and marked in FL's playlist ("AE T1", "AE T2"...). Redo flags a take; audio is never deleted.
 - **Lyrics teleprompter**: paste lyrics, tag bars (`@9`), ad-libs and doubles, tap a line to punch it, and open a full-screen booth view.
 - **Engineer tab**: say what you want in your own words to **Autio**, our own AI. Clear asks ("turn the beat way down", "punch me in on the second verse") happen right away. Suggestions ("my vocal feels buried", "check my mix") come back as a plan that waits for **Do it**. Every move is logged with an Undo. Autio runs on your computer: no key, no internet, nothing to pay per question. It can never start a take.
+- **Talking to Autio**: turn on **Talk to Autio** and speak through the mic you record with (the Bridge on your vocal insert picks it up from FL). Say "Autio" or "engineer" first. It tells rapping, singing, talking to it and talking to someone else apart, and stays out of the way for the rest. The sound stays on your computer and is never saved.
 - **Beat patterns**: 12 styles and 8 moods, varied every time, written into empty FL patterns with the sounds already in your Channel Rack. Then "more hats", "make it darker" or "switch up the 808".
 - **Mixer moves**: faders, pan, mute, solo, stereo width, project tempo, and the mixer EQ on FL versions that allow it.
 - **Plugin scan**: VST3, VST2, CLAP and AAX folders plus FL Studio's own plugin list, each with a status (Works fully / Works (basic) / Not supported / Crashed in test), a plain reason, and a toggle to hide it from AutioEngineer.
@@ -34,6 +35,7 @@ The DAW always records the audio. AutioEngineer only steers.
   - `src/adapters/flstudio.mjs`: the FL Studio adapter. Other DAWs get their own adapter with the same shape.
   - `src/adapters/simulator.mjs`: a pretend FL Studio for trying the app without FL.
   - `src/core/engineer.mjs`: the Engineer (runs moves, keeps the undo log). `commands.mjs` reads plain commands, `actions.mjs` is the list of allowed moves, `beats.mjs` holds the grooves, `autio/` is our own AI.
+- `app/src/core/voice/`: listening, with [notes on using it in another app](app/src/core/voice/README.md).
 - `brain/`: how Autio is trained and scored, and how to use it in another app.
   - `src/core/plugins.mjs`: plugin scan and statuses.
   - `src/core/lyrics.mjs`: lyric sheet parsing, punch ranges, follow mode.

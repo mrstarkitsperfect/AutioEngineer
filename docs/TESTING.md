@@ -10,7 +10,7 @@ It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (t
 
 Pick one.
 
-**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.4.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
+**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.5.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
 
 **B. Run from the code.** Install [Node.js 22 LTS](https://nodejs.org), then in a terminal:
 
@@ -156,3 +156,20 @@ FL has no way for a script to place patterns on the playlist, so paint them in y
 ## No FL Studio handy?
 
 Settings > **Simulator** turns on a pretend FL Studio. The Session tab gets buttons to arm a track and to "hit stop in FL", so you can try the whole flow.
+
+## 9. Talking to Autio (build 0.5)
+
+Install the Bridge again (Plugins tab), put it on your vocal insert, and restart FL. Wear headphones: through speakers, the mic hears the beat too.
+
+| Do | You should see |
+|---|---|
+| Engineer tab > **Talk to Autio** | "Listening is on". The first time takes a second or two |
+| With FL stopped, talk into your recording mic. Then open **Settings > Talking to Autio** | "Hearing you through FL Studio". If it says "Windows microphone", FL isn't sending the mic to the insert: pick your mic as the insert's input |
+| Say "Autio, turn my vocal up two decibels" | Your words in the chat, and the fader moves |
+| Right after it answers, say "a little more" with no name | It moves again |
+| Say something to a friend | "Not for me", and nothing happens |
+| Play the beat and rap, then sing | "Rapping", then "Singing", and nothing happens |
+| While a take records, say "Autio, stop" | The take stops |
+| Settings > **Talk**, **Rap**, **Sing** (12 seconds each) | "Got it." It should now mix the three up less |
+
+If it gets something wrong, note what you said and what it wrote. That is what the next round of training needs.

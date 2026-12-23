@@ -55,7 +55,7 @@ export class Autio {
   ask({ text, context = {}, recent = [], beat = null }) {
     const mixer = (context.mixer || []).map((t, index) => ({ ...t, index }));
     const { moves, sure } = this.understand(text, mixer.map((t) => t.name));
-    if (!moves.length || sure < LOST) return { reply: "I'm not sure what you mean. Say it another way, or tell me the track and what bothers you about it.", actions: [], direct: false };
+    if (!moves.length || sure < LOST) return { reply: "I'm not sure what you mean. Say it another way, or tell me the track and what bothers you about it.", actions: [], direct: false, sure, about: null };
     const work = new Work({ text, mixer, context, recent, beat });
     for (const m of moves) work.take(m);
     const answer = work.answer();
@@ -67,7 +67,8 @@ export class Autio {
       answer.reply = answer.control === 'undo' ? 'Want the last move taken back? Say "undo".' : 'Want to hear the beat? Say "play it".';
       delete answer.control;
     }
-    return answer;
+    // For callers that need to know whether this was a studio request at all.
+    return { ...answer, sure, about: moves[0][0] };
   }
 }
 

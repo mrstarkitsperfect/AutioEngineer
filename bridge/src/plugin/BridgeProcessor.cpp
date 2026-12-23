@@ -71,6 +71,7 @@ void BridgeProcessor::timerCallback()
 BridgeProcessor::~BridgeProcessor()
 {
     stopTimer();
+    sender.stopThread (2000);
     link.onMessage = nullptr;
     link.onConnected = nullptr;
     link.stop();
@@ -91,6 +92,7 @@ bool BridgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 void BridgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     rate = sampleRate;
+    eq.prepare (sampleRate);
     block = samplesPerBlock;
     scratch.setSize (maxChannels, jmax (samplesPerBlock, 4096));
     const ScopedLock sl (chainLock);
@@ -112,6 +114,14 @@ void BridgeProcessor::releaseResources()
 void BridgeProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     ScopedNoDenormals noDenormals;
+    micTap.push (buffer);
+    runChain (buffer, midi);
+    eq.process (buffer);
+    outTap.push (buffer);
+}
+
+void BridgeProcessor::runChain (AudioBuffer<float>& buffer, MidiBuffer& midi)
+{
     const ScopedTryLock sl (chainLock);
     if (! sl.isLocked()) return; // the chain is being changed: pass the audio through dry
 
@@ -334,6 +344,36 @@ void BridgeProcessor::chainChanged()
     if (onChainChanged) onChainChanged();
 }
 
+String BridgeProcessor::setEq (int band, float db, float hz)
+{
+    if (! isPositiveAndBelow (band, Eq::bands)) return "The Bridge's EQ has no such band.";
+    eq.band[band].db = jlimit (-18.0f, 18.0f, db);
+    if (hz > 0.0f) eq.band[band].hz = jlimit (20.0f, 20000.0f, hz);
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+    return {};
+}
+
+var BridgeProcessor::eqJson() const
+{
+    Array<var> out;
+    for (auto& b : eq.band)
+    {
+        auto* o = obj();
+        o->setProperty ("db", b.db.load());
+        o->setProperty ("hz", b.hz.load());
+        out.add (var (o));
+    }
+    return out;
+}
+
+String BridgeProcessor::listen (const String& point, bool on, int targetRate)
+{
+    if (point != "in" && point != "out") return "Listen where?";
+    (point == "in" ? micTap : outTap).set (on, jmax (0, targetRate));
+    if (on && ! sender.isThreadRunning()) sender.startThread();
+    return {};
+}
+
 var BridgeProcessor::chainJson()
 {
     Array<var> out;
@@ -365,6 +405,8 @@ var BridgeProcessor::helloJson()
     o->setProperty ("sampleRate", rate);
     o->setProperty ("latency", getLatencySamples());
     o->setProperty ("chain", chainJson());
+    o->setProperty ("eq", eqJson());
+    o->setProperty ("hears", true);
     return var (o);
 }
 
@@ -402,6 +444,14 @@ void BridgeProcessor::handle (const var& msg)
     else if (t == "setParam") error = setParam (slot, (int) msg.getProperty ("index", -1), (float) (double) msg.getProperty ("value", 0.0));
     else if (t == "params") reply->setProperty ("params", paramsOf (slot, error));
     else if (t == "show") error = showEditor (slot, (bool) msg.getProperty ("on", true));
+    else if (t == "listen") error = listen (msg.getProperty ("point", "in").toString(), (bool) msg.getProperty ("on", true), (int) msg.getProperty ("rate", 0));
+    else if (t == "eq")
+    {
+        reply->setProperty ("prev", eqJson());
+        error = setEq ((int) msg.getProperty ("band", -1), (float) (double) msg.getProperty ("db", 0.0), (float) (double) msg.getProperty ("hz", 0.0));
+        reply->setProperty ("eq", eqJson());
+    }
+    else if (t == "getEq") reply->setProperty ("eq", eqJson());
     else if (t == "chain") reply->setProperty ("chain", chainJson());
     else error = "Unknown order: " + t;
 
@@ -418,6 +468,11 @@ void BridgeProcessor::getStateInformation (MemoryBlock& dest)
     root.setAttribute ("version", AE_VERSION);
     root.setAttribute ("instance", instance);
     {
+        for (int b = 0; b < Eq::bands; ++b)
+        {
+            root.setAttribute ("eqDb" + String (b), eq.band[b].db.load());
+            root.setAttribute ("eqHz" + String (b), eq.band[b].hz.load());
+        }
         const ScopedLock sl (chainLock);
         for (auto& s : chain)
         {
@@ -447,6 +502,11 @@ void BridgeProcessor::setStateInformation (const void* data, int size)
         {
             const ScopedLock sl (self->chainLock);
             self->chain.clear();
+        }
+        for (int b = 0; b < Eq::bands; ++b)
+        {
+            self->eq.band[b].db = (float) copy->getDoubleAttribute ("eqDb" + String (b), 0.0);
+            self->eq.band[b].hz = (float) copy->getDoubleAttribute ("eqHz" + String (b), self->eq.band[b].hz.load());
         }
         self->instance = copy->getStringAttribute ("instance", self->instance);
         for (auto* e : copy->getChildWithTagNameIterator ("Slot"))

@@ -12,6 +12,7 @@ import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDi
 import { testAll, applyTests, testable, cacheKey } from './src/core/plugintest.mjs';
 import { BridgeLink } from './src/core/bridgelink.mjs';
 import { Autio } from './src/core/autio/autio.mjs';
+import { VoiceHub } from './src/core/voice/hub.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke-test');
@@ -389,9 +390,23 @@ function askAi(request) {
   }
 }
 
+// ---- Talking to Autio -------------------------------------------------------
+// The sound stays in this app's memory: it is never saved and never sent anywhere.
+const voice = new VoiceHub({
+  model: path.join(here, 'models', 'moonshine-tiny'),
+  bridges: bridgeLink,
+  onEvent: (e) => overlay?.webContents.send('voice:event', e),
+});
+
 function wireIpc() {
   forgetOldKey();
   ipcMain.handle('ai:ask', (_e, request) => askAi(request));
+  ipcMain.handle('voice:start', (_e, opts) => voice.start(opts));
+  ipcMain.handle('voice:stop', () => voice.stop());
+  ipcMain.handle('voice:lesson', (_e, order) => voice.lesson(order));
+  ipcMain.on('voice:taught', (_e, taught) => voice.setTaught(taught));
+  ipcMain.on('voice:sound', (_e, audio) => voice.micSound(audio));
+  ipcMain.on('voice:state', (_e, state) => voice.setState(state));
   ipcMain.handle('settings:get', () => store.get());
   ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
   ipcMain.handle('daws:detect', () => detectInstalled({ fs, path, platform: process.platform }));
@@ -459,11 +474,17 @@ app.whenReady().then(async () => {
   store = new SettingsStore(app.getPath('userData'));
   serveApp();
   const allow = new Set(['midi', 'midiSysex']);
-  session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(allow.has(perm)));
-  session.defaultSession.setPermissionCheckHandler((_wc, perm) => allow.has(perm));
+  // The microphone too, but only its sound, and only for our own pages.
+  const micOnly = (perm, d) => perm === 'media' && !(d?.mediaTypes || [d?.mediaType]).includes('video');
+  session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, d) => cb(allow.has(perm) || micOnly(perm, d)));
+  session.defaultSession.setPermissionCheckHandler((_wc, perm, _origin, d) => allow.has(perm) || micOnly(perm, d));
   wireIpc();
   await bridgeLink.start();
-  bridgeLink.on((list) => overlay?.webContents.send('bridge:list', list));
+  bridgeLink.on((list) => {
+    overlay?.webContents.send('bridge:list', list);
+    voice.askBridges();
+  });
+  bridgeLink.onSound = (s) => voice.bridgeSound(s);
   createOverlay();
   hotkeyInfo = registerHotkeys();
   overlay.webContents.once('did-finish-load', () => setMode(store.get().setupDone ? 'collapsed' : 'setup'));
@@ -475,6 +496,9 @@ app.whenReady().then(async () => {
         if (!ok) await new Promise((r) => setTimeout(r, 100));
       }
       ok &&= askAi({ text: 'turn my vocal down a bit' }).ok; // the AI's model loads here too
+      const ears = await voice.start(); // and the speech model
+      if (!ears.ok) console.log(ears.error);
+      ok &&= ears.ok;
       console.log(`SMOKE ${ok ? 'OK' : 'FAIL'}`);
       app.exit(ok ? 0 : 1);
     });

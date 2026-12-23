@@ -1,7 +1,7 @@
 {
   "name": "autioengineer",
   "productName": "AutioEngineer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "AI recording engineer overlay for your DAW. Prototype: FL Studio.",
   "type": "module",
   "main": "main.mjs",
@@ -24,7 +24,12 @@
       "preload.cjs",
       "renderer/**",
       "src/**",
-      "package.json"
+      "models/**",
+      "package.json",
+      "!node_modules/onnxruntime-web/{lib,docs,types}/**",
+      "!node_modules/onnxruntime-web/dist/**",
+      "node_modules/onnxruntime-web/dist/ort.node.min.mjs",
+      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}"
     ],
     "extraResources": [
       {
@@ -51,5 +56,8 @@
       "category": "public.app-category.music",
       "identity": null
     }
+  },
+  "dependencies": {
+    "onnxruntime-web": "1.31.1"
   }
 }

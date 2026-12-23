@@ -146,9 +146,13 @@ var test (const File& file, int blocks, int serveSeconds)
         std::thread audio ([&] {
             AudioBuffer<float> b (channels, blockSize);
             MidiBuffer m;
+            double phase = 0.0;
             while (! stop.load())
             {
-                b.clear();
+                // A quiet 1 kHz tone, so what the plugin hears and does to it can be checked.
+                for (int i = 0; i < blockSize; ++i, phase += MathConstants<double>::twoPi * 1000.0 / sampleRate)
+                    for (int ch = 0; ch < channels; ++ch)
+                        b.setSample (ch, i, 0.1f * (float) std::sin (phase));
                 instance->processBlock (b, m);
                 Thread::sleep (10);
             }

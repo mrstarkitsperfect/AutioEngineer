@@ -6,6 +6,7 @@ import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
 import { FL_SUPPORTED } from '../src/core/versions.mjs';
 import { Engineer } from '../src/core/engineer.mjs';
+import { Voice } from './voice.mjs';
 import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
 
 if (!window.ae) {
@@ -114,6 +115,7 @@ let appInfo;
 let session;
 let adapter;
 let engineer;
+let voice;
 let snap;
 
 const root = document.getElementById('root');
@@ -146,8 +148,24 @@ async function init() {
     ui.boothOpen = false;
     render(true);
   });
+  voice = new Voice({
+    ae,
+    getState: () => ({
+      playing: snap?.daw.playing,
+      recording: snap?.daw.recording || snap?.phase === 'recording' || snap?.phase === 'rolling',
+      tempo: snap?.daw.tempo,
+      waiting: engineer?.messages.at(-1)?.planState === 'waiting',
+    }),
+    tell: (text) => sendChat(text),
+    understood: async (text) => {
+      const a = await askAi({ text, context: await engineer.context() });
+      return a.sure >= 0.85 && !['UNK', 'GREET', 'THANKS', 'REC', null].includes(a.about);
+    },
+    onChange: () => render(true),
+  });
   if (settings.setupDone) {
     await startSession();
+    if (settings.voice.on) toggleVoice(true);
     ui.mode = 'collapsed';
   } else {
     // Pre-select installed DAWs so most people just confirm.
@@ -219,6 +237,13 @@ async function askAi(request) {
   return r.answer;
 }
 
+async function toggleVoice(on) {
+  await save({ voice: { ...settings.voice, on } });
+  if (on && engineer) await voice.start(settings.voice);
+  else await voice.stop();
+  render(true);
+}
+
 function setLyricsText(text) {
   save({ lyricsText: text });
   settings.lyricsText = text;
@@ -271,7 +296,7 @@ function structureKey() {
   // swallowed clicks and reset open lists.
   const st = adapter?.stats;
   const link = st ? [{ ...st, sent: !!st.sent, received: !!st.received, flHeard: !!st.flHeard, lastAt: undefined, lastType: undefined }, adapter.listPorts?.()] : null;
-  return JSON.stringify([engineer?.snapshot(), link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+  return JSON.stringify([voice && [voice.on, voice.status, voice.from, voice.error, voice.micError, voice.lesson], engineer?.snapshot(), link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
 function render(force = false) {
@@ -807,6 +832,7 @@ function engineerTab() {
         h('h3', {}, 'Your engineer'),
         h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Say it in your own words. Clear asks happen right away, and suggestions wait for your yes. Every move can be undone.'),
         h('div', { class: 'row wrap' }, ['My vocal feels buried', 'Turn the beat way down', 'Make a dark trap beat in F minor', 'Check my mix', 'Punch me in at bar 9 for 2 bars'].map((x) => h('button', { class: 'btn sm', onClick: () => sendChat(x) }, x)))),
+    voiceBar(),
     h('div', { class: 'chat-box' }, input,
       h('button', { class: 'btn primary', disabled: e.busy, onClick: () => sendChat(ui.chatDraft) }, 'Send')),
     engineer.lastPattern ? h('button', { class: 'btn sm', disabled: e.busy, onClick: () => sendChat('play the pattern') }, 'Play the pattern') : null,
@@ -817,6 +843,58 @@ function engineerTab() {
         l.state === 'undone' ? h('span', { class: 'small muted' }, 'Undone')
           : h('button', { class: 'btn sm', disabled: e.busy, onClick: () => engineer.undoFromLog(l.id) }, 'Undo'))))) : null,
   ];
+}
+
+// The microphone switch and what Autio thinks is going on.
+function voiceBar() {
+  return h('div', { class: 'voice-bar' },
+    h('button', { class: `btn sm ${voice.on ? 'primary' : ''}`, onClick: () => toggleVoice(!voice.on) }, icon('mic'), voice.on ? 'Listening is on' : 'Talk to Autio'),
+    voice.on ? h('span', { class: 'small', 'data-voice': voice.status }, voice.status) : null,
+    voice.error || (voice.on && voice.micError && voice.from !== 'fl') ? h('div', { class: 'small', style: 'color:var(--warn);flex-basis:100%' }, voice.error || voice.micError) : null,
+    voice.on && !engineer.messages.length ? h('div', { class: 'small muted', style: 'flex-basis:100%' }, 'Start with the name: "Autio, turn my vocal up." It stays out of the way while you rap, sing or talk to someone else.') : null);
+}
+
+const LESSONS = [['talking', 'Talk', 'Talk like you would to a friend.'], ['rapping', 'Rap', 'Play the beat and rap a verse.'], ['singing', 'Sing', 'Play the beat and sing a hook.']];
+
+function voiceCard() {
+  const taught = settings.voice.taught || {};
+  const l = voice.lesson;
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Talking to Autio'),
+    h('div', { class: 'small muted' }, 'Say "Autio" first, or "engineer". It listens on the mic you record with. The sound stays on this computer and is never saved.'),
+    h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'small' }, 'Listen'), h('div', { class: 'spacer' }),
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: voice.on, onChange: (e) => toggleVoice(e.target.checked) }), h('span'))),
+    voice.on ? h('div', { class: 'small muted', style: 'margin-top:4px' }, voice.from === 'fl' ? 'Hearing you through FL Studio (the Bridge on your vocal insert).' : voice.from === 'windows' ? 'Hearing you through the Windows microphone.' : 'No sound from a microphone yet.') : null,
+    voice.on && voice.mics?.length ? h('div', { class: 'kv', style: 'margin-top:8px' }, h('label', {}, 'Windows mic'), choice('voiceMic', settings.voice.deviceId || 'default', voice.mics, async (v) => {
+      await save({ voice: { ...settings.voice, deviceId: v === 'default' ? '' : v } });
+      await voice.stop();
+      await voice.start(settings.voice);
+      render(true);
+    })) : null,
+    voice.on ? h('div', { style: 'margin-top:10px' },
+      h('div', { class: 'small' }, 'Teach it your voice, 12 seconds each, so it knows your rapping from your talking:'),
+      h('div', { class: 'row wrap', style: 'margin-top:6px' }, LESSONS.map(([kind, label]) => h('button', { class: 'btn sm', disabled: Boolean(l), onClick: () => teach(kind) }, taught[kind]?.length ? `${label} (done)` : label)),
+        settings.voice.taught ? h('button', { class: 'btn sm ghost', disabled: Boolean(l), onClick: () => saveTaught(null) }, 'Forget my voice') : null),
+      l ? h('div', { class: 'small', style: 'margin-top:6px' }, `${LESSONS.find(([k]) => k === l.kind)[2]} ${l.left}`) : null,
+      ui.lessonMsg ? h('div', { class: 'small muted', style: 'margin-top:6px' }, ui.lessonMsg) : null) : null);
+}
+
+async function saveTaught(taught) {
+  await save({ voice: { ...settings.voice, taught } });
+  ae.voiceTaught(taught);
+  render(true);
+}
+
+async function teach(kind) {
+  ui.lessonMsg = '';
+  const rows = await voice.teach(kind);
+  if (!rows) return;
+  if (rows.length < 3) ui.lessonMsg = 'I didn\'t hear enough that time. Try again, and keep going until it reaches 0.';
+  else {
+    ui.lessonMsg = 'Got it.';
+    await saveTaught({ ...settings.voice.taught, [kind]: rows });
+  }
+  render(true);
 }
 
 function aiCard() {
@@ -999,6 +1077,7 @@ function settingsTab() {
       h('div', { class: 'small muted', style: 'margin-top:8px' }, `Supported FL Studio versions: ${FL_SUPPORTED.map((v) => v.label.replace('FL Studio ', '')).reverse().join(', ')}.`)),
     settings.activeDaw === 'fl' && !settings.simulator ? h('div', { class: 'card' }, h('h3', {}, 'FL Studio connection'), portChecks(), flSetupSteps(true)) : null,
     aiCard(),
+    engineer ? voiceCard() : null,
     h('div', { class: 'card' },
       h('h3', {}, 'Recording'),
       h('div', { class: 'kv' },
