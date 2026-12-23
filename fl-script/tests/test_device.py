@@ -3,6 +3,7 @@
 Run:  python -m unittest discover -s fl-script/tests
 """
 import importlib
+import math
 import os
 import sys
 import types
@@ -28,6 +29,34 @@ class FakeFL:
         self.assigned = True
         self.recorded_ranges = []  # (from, to) while record and play were on
         self._rec_from = None
+        self.vol = {i: 0.8 for i in range(127)}
+        self.pan = {}
+        self.muted = set()
+        self.solo = set()
+        self.rack = ["Kick", "Clap", "Hat", "808"]
+        self.pattern = 1
+        self.pattern_names = {1: "Melody"}
+        self.grid = {}  # (pattern, channel, step) -> {param: value}
+        self.stuck_empty = False  # findFirstNextEmptyPat that stays where it is
+
+    def db(self, i):
+        # A different curve from the script's guess, to prove it corrects itself.
+        return -200.0 if self.vol[i] <= 0 else round(55 * math.log10(self.vol[i] / 0.8), 2)
+
+    def find_empty(self, flags):
+        if self.stuck_empty:
+            return
+        n = 1
+        while n in self.pattern_names or any(k[0] == n for k in self.grid):
+            n += 1
+        self.pattern = n
+
+    def set_bit(self, ch, step, on):
+        key = (self.pattern, ch, step)
+        if on:
+            self.grid.setdefault(key, {})
+        else:
+            self.grid.pop(key, None)
 
     # transport
     def start(self):
@@ -78,6 +107,29 @@ class FakeFL:
                 "isTrackArmed": lambda i: i in fl.armed,
                 "getTrackName": lambda i: fl.names.get(i, "Insert %d" % i),
                 "getCurrentTempo": lambda: 140000,
+                "getTrackVolume": lambda i, mode=0: fl.db(i) if mode else fl.vol[i],
+                "setTrackVolume": lambda i, v: fl.vol.__setitem__(i, v),
+                "getTrackPan": lambda i: fl.pan.get(i, 0.0),
+                "setTrackPan": lambda i, v: fl.pan.__setitem__(i, v),
+                "isTrackMuted": lambda i: i in fl.muted,
+                "muteTrack": lambda i, v=-1: (fl.muted.add if v else fl.muted.discard)(i),
+                "isTrackSolo": lambda i: i in fl.solo,
+                "soloTrack": lambda i, v=-1: (fl.solo.add if v else fl.solo.discard)(i),
+            },
+            "channels": {
+                "channelCount": lambda: len(fl.rack),
+                "getChannelName": lambda i: fl.rack[i],
+                "getChannelType": lambda i: 0,
+                "getGridBit": lambda i, step: (fl.pattern, i, step) in fl.grid,
+                "setGridBit": fl.set_bit,
+                "setStepParameterByIndex": lambda i, pat, step, param, v: fl.grid[(pat, i, step)].__setitem__(param, v),
+            },
+            "patterns": {
+                "patternNumber": lambda: fl.pattern,
+                "jumpToPattern": lambda n: setattr(fl, "pattern", n),
+                "findFirstNextEmptyPat": fl.find_empty,
+                "getPatternName": lambda n: fl.pattern_names.get(n, "Pattern %d" % n),
+                "setPatternName": lambda n, name: fl.pattern_names.__setitem__(n, name),
             },
             "general": {"getVersion": lambda: 36, "getRecPPQ": lambda: fl.ppq},
             "ui": {
@@ -250,6 +302,93 @@ class BridgeTests(unittest.TestCase):
         sys.modules["transport"].setSongPos = None  # simulate an API change
         self.send("pos|ticks=10")
         self.assertTrue(any(m.startswith("error|") for m in messages(self.fl)))
+
+    # -- mixer and patterns --------------------------------------------------
+
+    def did(self, text):
+        self.fl.sent.clear()
+        self.send(text)
+        found = [m for m in messages(self.fl) if m.startswith("did|")]
+        self.assertEqual(len(found), 1, "every order gets exactly one answer")
+        return self.script.decode(found[0])[1]
+
+    def test_lists_only_named_or_armed_tracks_in_chunks(self):
+        for i in range(10, 40):
+            self.fl.names[i] = "Stem:%d" % i
+        self.fl.armed = {90}
+        self.send("gettracks")
+        parts = [self.script.decode(m)[1] for m in messages(self.fl) if m.startswith("tracks|")]
+        items = [v for p in parts for k, v in sorted(p.items()) if k.startswith("i")]
+        self.assertEqual(len(parts), int(parts[0]["parts"]))
+        self.assertEqual(len(items), 33)  # master, lead vox, 30 stems, armed insert
+        self.assertEqual(items[0], "0:0.0:0.00:0:Master")
+        self.assertEqual(items[2], "10:0.0:0.00:0:Stem:10")
+        self.assertTrue(items[-1].endswith("Insert 90"))
+        self.assertTrue(all(len(m) < 1000 for m in messages(self.fl)))
+
+    def test_nudge_lands_on_the_db_and_undo_restores_it(self):
+        f = self.did("nudge|id=a|track=3|name=Lead Vox|db=2")
+        self.assertEqual((f["ok"], f["id"]), ("1", "a"))
+        self.assertAlmostEqual(self.fl.db(3), 2.0, delta=0.1)
+        self.did("setvol|id=b|track=3|name=Lead Vox|value=" + f["prev"])
+        self.assertAlmostEqual(self.fl.vol[3], 0.8, places=5)
+
+    def test_nudge_stops_at_the_top_of_the_fader(self):
+        self.assertEqual(self.did("nudge|id=a|track=3|db=40")["ok"], "1")
+        self.assertEqual(self.fl.vol[3], 1.0)
+        self.fl.vol[3] = 0
+        self.assertEqual(self.did("nudge|id=a|track=3|db=3")["ok"], "0")
+
+    def test_mixer_order_is_refused_when_the_track_changed(self):
+        f = self.did("setmute|id=m|track=3|name=Old Name|on=1")
+        self.assertEqual(f["ok"], "0")
+        self.assertEqual(self.fl.muted, set())
+        self.assertEqual(self.did("setpan|id=m|track=999|value=1")["ok"], "0")
+
+    def test_mute_solo_pan_report_what_they_were(self):
+        self.assertEqual(self.did("setmute|track=3|on=1")["prev"], "0")
+        self.assertEqual(self.did("setmute|track=3|on=1")["prev"], "1")
+        self.assertEqual(self.fl.muted, {3})
+        self.did("setsolo|track=3|on=1")
+        self.assertEqual(self.fl.solo, {3})
+        self.did("setpan|track=3|value=-0.3")
+        self.assertAlmostEqual(self.fl.pan[3], -0.3)
+
+    def test_beat_goes_into_an_empty_pattern_and_can_be_cleared(self):
+        self.fl.grid[(1, 0, 0)] = {}
+        pat = self.did("newpattern|name=AE Hook")["pat"]
+        self.assertEqual(pat, "2")
+        self.assertEqual(self.fl.pattern_names[2], "AE Hook")
+        self.assertEqual(self.did("steps|pat=2|ch=3|name=808|hits=0:110:36 10:90:39 99:1 x")["count"], "2")
+        self.assertEqual(self.fl.grid[(2, 3, 10)], {1: 90, 0: 39})
+        self.did("clearsteps|pat=2|ch=3|name=808|hits=0:110:36 10:90:39")
+        self.assertEqual(self.fl.grid, {(1, 0, 0): {}}, "the artist's own pattern is untouched")
+
+    def test_beat_is_refused_without_an_empty_pattern_or_while_recording(self):
+        self.fl.grid[(1, 0, 0)] = {}
+        self.fl.stuck_empty = True
+        self.assertEqual(self.did("newpattern|name=AE")["ok"], "0")
+        self.assertEqual(self.fl.pattern_names[1], "Melody")
+        self.fl.stuck_empty = False
+        self.assertEqual(self.did("steps|pat=2|ch=0|name=Snare|hits=0")["ok"], "0")
+        self.send("take|id=t|start=0")
+        self.assertEqual(self.did("newpattern|name=AE")["ok"], "0")
+        self.assertTrue(self.fl.recording, "the take keeps rolling")
+
+    def test_play_pattern_switches_to_pattern_mode(self):
+        self.fl.loop_mode = 1
+        self.did("playpattern|pat=1")
+        self.assertEqual((self.fl.loop_mode, self.fl.playing), (0, True))
+
+    def test_new_answers_looping_back_are_ignored(self):
+        self.send("gettracks")
+        self.send("getchannels")
+        self.send("setmute|track=3|on=1")
+        echoes = messages(self.fl)
+        self.fl.sent.clear()
+        for text in echoes:
+            self.send(text)
+        self.assertEqual(messages(self.fl), [])
 
 
 if __name__ == "__main__":

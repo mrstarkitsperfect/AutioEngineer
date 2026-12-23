@@ -1,4 +1,6 @@
-# Testing build 0.2 in FL Studio
+# Testing build 0.3 in FL Studio
+
+**New in 0.3: the Engineer tab (part 8).** It needs the new FL script: in Settings click **Install it for me**, then restart FL Studio.
 
 This build covers: the Bridge plugin with your vocal chain, sandbox plugin tests, first-run DAW picker, recording presets, the overlay (button, mini bar, panel), plugin scan with statuses and the "Use" toggle, arm-to-record, One Take It, Punch-In, take labels, and the lyrics teleprompter with a booth view.
 
@@ -8,14 +10,13 @@ It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (t
 
 Pick one.
 
-**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.2.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
+**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.3.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
 
 **B. Run from the code.** Install [Node.js 22 LTS](https://nodejs.org), then in a terminal:
 
 ```
 git clone https://github.com/mrstarkitsperfect/autioengineer
 cd autioengineer
-git checkout claude/project-thread-fh7dv6
 cd app
 npm install
 npm start
@@ -37,7 +38,7 @@ The connection card on the Session tab counts the messages going each way and sa
 
 1. In FL, open **Options > File** and look at **User data folder**. The script must be in `<that folder>\FL Studio\Settings\Hardware\AutioEngineer`. If the app didn't put it there, click **Pick FL's folder** and choose that folder. Then restart FL, because FL only finds new scripts when it starts.
 2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. FL may put the Output `AutioEngineer to FL` on the same port too; that's fine since script 0.1.2, which ignores its own messages coming back.
-3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.1.2 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
+3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.2.0 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
 
 ## 3. First run and overlay
 
@@ -113,7 +114,27 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 | Save the FL project, close and reopen it | The chain comes back inside the Bridge |
 | Record a take with the chain on | Tell me whether the recorded clip is **dry** (no effects) or **wet** (with the chain). |
 
-## 8. What to send back
+## 8. Engineer tab (build 0.3)
+
+Use a copy of a project for this part. Name a few mixer inserts first, such as "Lead Vox", "Double" and "Beat". Keep FL's mixer visible so you can watch it move.
+
+| Step | Expected |
+|---|---|
+| Engineer tab: type `vocal up 2 dB` | The "Lead Vox" fader moves. The reply shows the old and new dB, and FL's own reading matches |
+| `mute the beat and pan the double 30 left` | Both happen in FL |
+| Open **What I changed**, click **Undo** on a line | That move goes back exactly |
+| `punch me in at bar 9 for 2 bars and go`, with an insert armed | Punch-In is set to bars 9-11 and it rolls. Without an armed insert, it won't record |
+| Tag a `[Hook]` in Lyrics with a bar on its first line, then type `run it back from the hook` | One take starts at the hook |
+| Put a kick, clap, hat and 808 in the Channel Rack, then `make a trap beat in F minor` | Two new patterns, "AE Trap Hook" and "AE Trap Verse", with steps filled in. Your own patterns are unchanged |
+| Click **Play the pattern** | FL plays it. Check that the 808 changes notes and that its pitch sounds right |
+| `undo` | The steps are gone and the pattern names are back |
+| Settings > AI: paste a Claude API key, **Turn on** | It says On. A wrong key gets a clear message |
+| `my vocal feels buried, what would you do?` | A short answer with a numbered plan. Nothing moves until **Do it** |
+| `write me four lines for the hook` | You can read the lines in the plan. **Do it** adds them to the Lyrics tab |
+
+FL has no way for a script to place patterns on the playlist, so paint them in yourself.
+
+## 9. What to send back
 
 - Your FL Studio version (it's in the purple pill at the top of the panel).
 - Which steps didn't match "Expected", and what you saw instead. A screenshot helps.
@@ -121,6 +142,7 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 - Plugin counts per status, and any plugin whose status looks wrong.
 - Plugin test counts (Works fully / Crashed in test) and any plugin whose result looks wrong.
 - Whether the take with the Bridge chain came out dry or wet.
+- Engineer tab: any sentence it got wrong or didn't understand (copy it exactly), and whether faders and patterns landed right.
 - Anything that felt slow, confusing or in the way while recording.
 
 ## No FL Studio handy?

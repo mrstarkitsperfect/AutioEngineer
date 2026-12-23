@@ -12,6 +12,9 @@ export class SimulatorAdapter extends Emitter {
     this.job = null;
     this.recorded = [];
     this.connected = false;
+    this.mixer = [['Master', 0], ['Lead Vox', 1], ['Double', 2], ['Ad-libs', 3], ['Beat', 4]].map(([name, index]) => ({ index, name, db: 0, pan: 0, muted: false, solo: false }));
+    this.rack = ['Kick', 'Clap', 'Hat', 'Open Hat', '808'].map((name, index) => ({ index, name, type: 0 }));
+    this.patterns = []; // { pat, name, rows: { channel: hits } }
   }
 
   capabilities() {
@@ -75,6 +78,44 @@ export class SimulatorAdapter extends Emitter {
     }
     this.pushState();
     return true;
+  }
+
+  // --- mixer and pattern orders, answered like the FL script does ---
+  async list(name) {
+    return structuredClone(name === 'tracks' ? this.mixer : this.rack);
+  }
+
+  async order(type, f = {}) {
+    const track = this.mixer.find((t) => t.index === f.track);
+    const pattern = this.patterns.find((p) => p.pat === Number(f.pat));
+    const recording = this.job || this.fl.recording;
+    if (/pattern|steps/.test(type) && type !== 'namepattern' && recording) throw new Error('Not while recording. Stop the take first.');
+    const swap = (key, value) => {
+      const prev = Number(track[key]);
+      track[key] = value;
+      return { prev: String(prev) };
+    };
+    switch (type) {
+      case 'nudge': {
+        const was = track.db;
+        track.db = Math.min(5.6, Math.round((track.db + Number(f.db)) * 10) / 10);
+        return { prev: String(was), was: was.toFixed(1), db: track.db.toFixed(1) };
+      }
+      case 'setvol': return { ...swap('db', Number(f.value)), db: track.db.toFixed(1) };
+      case 'setpan': return swap('pan', Number(f.value));
+      case 'setmute': return swap('muted', Boolean(Number(f.on)));
+      case 'setsolo': return swap('solo', Boolean(Number(f.on)));
+      case 'newpattern': {
+        const pat = this.patterns.length + 1;
+        this.patterns.push({ pat, name: f.name, rows: {} });
+        return { pat: String(pat), prevname: `Pattern ${pat}` };
+      }
+      case 'steps': pattern.rows[f.ch] = f.hits; return {};
+      case 'clearsteps': delete pattern.rows[f.ch]; return {};
+      case 'namepattern': pattern.name = f.name; return {};
+      case 'playpattern': this.fl.playing = true; this.pushState(); return {};
+      default: throw new Error(`Unknown order ${type}`);
+    }
   }
 
   tick(ms) {

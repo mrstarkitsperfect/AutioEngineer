@@ -1,5 +1,5 @@
 // AutioEngineer desktop app: Electron main process.
-import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, globalShortcut, screen, session, protocol, shell, dialog, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -11,6 +11,7 @@ import { scanPlugins, defaultRoots } from './src/core/plugins.mjs';
 import { flUserDataCandidates, existingFlUserData, hardwareDir, pluginDatabaseDir } from './src/core/flpaths.mjs';
 import { testAll, applyTests, testable, cacheKey } from './src/core/plugintest.mjs';
 import { BridgeLink } from './src/core/bridgelink.mjs';
+import { Brain, MODEL } from './src/core/brain.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke-test');
@@ -373,7 +374,60 @@ function reuseTests(scan) {
   return Object.keys(outcomes).length ? applyTests(scan, outcomes) : scan;
 }
 
+// ---- AI (the Engineer tab) --------------------------------------------------
+// The artist's own Claude API key, encrypted with the computer's keychain. It stays in
+// this process: the windows can set or remove it, but never read it back.
+const brain = new Brain();
+let memoryKey = null; // used when this computer can't encrypt: gone when the app closes
+const keyFile = () => userFile('ai-key.bin');
+
+function readKey() {
+  if (memoryKey) return memoryKey;
+  try {
+    return safeStorage.decryptString(fs.readFileSync(keyFile()));
+  } catch {
+    return null;
+  }
+}
+
+const aiStatus = () => ({ hasKey: Boolean(readKey()), remembered: !memoryKey, model: MODEL });
+
+async function setAiKey(raw) {
+  const key = String(raw || '').trim();
+  if (!/^sk-ant-[\w-]{10,}$/.test(key)) return { ok: false, error: 'That does not look like a Claude API key. It starts with "sk-ant-".' };
+  try {
+    await brain.checkKey(key);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  // Drop the old key first, so a new one that can't be saved never leaves the old one behind.
+  forgetAiKey();
+  if (safeStorage.isEncryptionAvailable()) fs.writeFileSync(keyFile(), safeStorage.encryptString(key), { mode: 0o600 });
+  else memoryKey = key;
+  return { ok: true, ...aiStatus() };
+}
+
+function forgetAiKey() {
+  memoryKey = null;
+  fs.rmSync(keyFile(), { force: true });
+  return aiStatus();
+}
+
+async function askAi(request) {
+  const key = readKey();
+  if (!key) return { ok: false, error: 'Turn on AI in Settings first.' };
+  try {
+    return { ok: true, answer: await brain.ask(key, request) };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
 function wireIpc() {
+  ipcMain.handle('ai:status', () => aiStatus());
+  ipcMain.handle('ai:setKey', (_e, key) => setAiKey(key));
+  ipcMain.handle('ai:forgetKey', () => forgetAiKey());
+  ipcMain.handle('ai:ask', (_e, request) => askAi(request));
   ipcMain.handle('settings:get', () => store.get());
   ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
   ipcMain.handle('daws:detect', () => detectInstalled({ fs, path, platform: process.platform }));

@@ -1,0 +1,377 @@
+// The Engineer: takes what the artist typed, turns it into moves, carries them out in the
+// DAW, and keeps a log where every move can be undone.
+//
+//  * Clear commands ("vocal up 2 dB") run right away, with no AI.
+//  * Anything else goes to the AI, which answers with a plan. The plan waits for "Do it".
+//  * The AI can't start, stop or keep a take. Only the artist's own words or buttons can.
+
+import { cleanAction, describeAction, panText } from './actions.mjs';
+import { mapRoles, ROLES } from './beats.mjs';
+import { parseCommand, EXAMPLES } from './commands.mjs';
+import { findTrack } from './tracks.mjs';
+
+const CONTROL = new Set(['go', 'stop', 'redo', 'keep', 'double', 'undo', 'playbeat']);
+const KEEP_MESSAGES = 60;
+const HISTORY = 8; // earlier messages the AI sees
+
+const SECTION_ALIASES = { chorus: 'hook', prechorus: 'prehook' };
+const sectionKey = (s) => {
+  const k = String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return SECTION_ALIASES[k] || k;
+};
+
+export class Engineer {
+  // lyrics: { get(): text, set(text) }   askAi: async ({ text, history, context }) => { reply, actions }
+  constructor({ session, adapter, lyrics, askAi = null, setPreRoll = null, onChange = () => {} }) {
+    this.session = session;
+    this.adapter = adapter;
+    this.lyrics = lyrics;
+    this.askAi = askAi;
+    this.setPreRoll = setPreRoll || ((bars) => session.setOptions({ preRollBars: bars }));
+    this.onChange = onChange;
+    this.messages = []; // { id, from: 'me' | 'ae', text, plan?: [{ action, text }], planState?, bad? }
+    this.log = []; // { id, text, state: 'done' | 'undone', undo }
+    this.busy = false;
+    this.lastPattern = null;
+    this.n = 0;
+  }
+
+  snapshot() {
+    return {
+      busy: this.busy,
+      lastPattern: this.lastPattern,
+      messages: this.messages.map(({ id, from, text, plan, planState, bad }) => ({ id, from, text, planState, bad, plan: plan?.map((p) => ({ text: p.text, lines: p.action.lines || [] })) })),
+      log: this.log.map(({ id, text, state }) => ({ id, text, state })),
+    };
+  }
+
+  say(from, text, extra = {}) {
+    this.n += 1;
+    const msg = { id: `m${this.n}`, from, text, ...extra };
+    this.messages = [...this.messages, msg].slice(-KEEP_MESSAGES);
+    this.onChange();
+    return msg;
+  }
+
+  async exclusive(work) {
+    if (this.busy) return false;
+    this.busy = true;
+    this.onChange();
+    try {
+      await work();
+    } catch (err) {
+      this.say('ae', err.message || String(err), { bad: true });
+    } finally {
+      this.busy = false;
+      this.onChange();
+    }
+    return true;
+  }
+
+  // ---- what the artist typed --------------------------------------------------
+
+  async tell(input) {
+    const text = String(input || '').trim();
+    if (!text) return false;
+    const actions = parseCommand(text);
+    // Stop must always work, even while the AI is thinking.
+    if (actions?.length === 1 && actions[0].type === 'stop') {
+      this.say('me', text);
+      this.session.stop();
+      this.say('ae', 'Stopped.');
+      return true;
+    }
+    if (this.busy) return false;
+    const history = this.messages.filter((m) => !m.bad).slice(-HISTORY).map((m) => ({
+      from: m.from,
+      text: m.plan ? `${m.text}\n[Plan ${m.planState === 'done' ? 'carried out' : 'not carried out'}: ${m.plan.map((p) => [p.text, ...(p.action.lines || [])].join(' / ')).join('; ')}]` : m.text,
+    }));
+    this.say('me', text);
+    return this.exclusive(async () => {
+      if (actions) {
+        await this.run(actions);
+        return;
+      }
+      if (!this.askAi) {
+        this.say('ae', `I didn't catch that one. Try something like: ${EXAMPLES.map((e) => `"${e}"`).join(', ')}. For anything in your own words, turn on AI in Settings.`);
+        return;
+      }
+      const answer = await this.askAi({ text, history, context: await this.context() });
+      const plan = (answer.actions || []).map(cleanAction).filter(Boolean).map((action) => ({ action, text: describeAction(action) }));
+      this.say('ae', answer.reply || 'Here is the plan.', plan.length ? { plan, planState: 'waiting' } : {});
+    });
+  }
+
+  // "Do it" on an AI plan. Each plan runs once.
+  async approve(messageId) {
+    const msg = this.messages.find((m) => m.id === messageId);
+    if (!msg?.plan || msg.planState !== 'waiting' || this.busy) return false;
+    msg.planState = 'done';
+    return this.exclusive(() => this.run(msg.plan.map((p) => p.action)));
+  }
+
+  dismiss(messageId) {
+    const msg = this.messages.find((m) => m.id === messageId);
+    if (msg?.planState === 'waiting') msg.planState = 'dismissed';
+    this.onChange();
+  }
+
+  // What the AI gets to know about the session. No audio, no file paths.
+  async context() {
+    const s = this.session.snapshot();
+    const list = async (name) => {
+      try {
+        return await this.adapter.list(name);
+      } catch {
+        return [];
+      }
+    };
+    const [tracks, channels] = [await list('tracks'), await list('channels')];
+    return {
+      connected: s.daw.connected,
+      tempo: s.daw.tempo || null,
+      style: s.style,
+      punch: s.punch,
+      takeStartBar: s.takeStartBar,
+      armed: s.daw.armed.map((a) => a.name),
+      mixer: tracks.map((t) => ({ name: t.name, db: t.db, pan: Math.round(t.pan * 100), muted: t.muted })),
+      channelRack: channels.map((c) => c.name),
+      lyrics: this.lyrics.get() || '',
+    };
+  }
+
+  // ---- carrying moves out -------------------------------------------------------
+
+  // Stops at the first move that fails, and says what was already done.
+  async run(actions) {
+    const done = [];
+    for (const action of actions) {
+      try {
+        done.push(await this.act(action));
+      } catch (err) {
+        const before = done.filter(Boolean).length ? `${done.filter(Boolean).join(' ')} Then I got stuck: ` : '';
+        this.say('ae', before + (err.message || err), { bad: true });
+        return;
+      }
+    }
+    this.say('ae', done.filter(Boolean).join(' '));
+  }
+
+  act(action) {
+    return CONTROL.has(action.type) ? this.control(action) : this[`do_${action.type}`](action);
+  }
+
+  record(text, undo) {
+    this.n += 1;
+    this.log = [...this.log, { id: `l${this.n}`, text, state: 'done', undo }];
+  }
+
+  async undo(entryId) {
+    const entry = entryId ? this.log.find((e) => e.id === entryId) : [...this.log].reverse().find((e) => e.state === 'done');
+    if (!entry || entry.state !== 'done') throw new Error('Nothing to undo.');
+    await entry.undo();
+    entry.state = 'undone';
+    return `Undid: ${entry.text}.`;
+  }
+
+  undoFromLog(entryId) {
+    return this.exclusive(async () => this.say('ae', await this.undo(entryId)));
+  }
+
+  async control({ type }) {
+    const s = this.session;
+    const need = (ok, why) => {
+      if (!ok) throw new Error(why || `${s.statusText().title}. ${s.statusText().detail}`);
+    };
+    switch (type) {
+      case 'go':
+        need(s.go());
+        return s.job?.rolling ? 'Rolling back, get ready.' : 'Recording.';
+      case 'redo':
+        need(s.redo());
+        return 'Running it back.';
+      case 'stop':
+        s.stop();
+        return 'Stopped.';
+      case 'keep':
+        need(s.keep(), 'There is no take waiting. Record one first.');
+        return 'Kept.';
+      case 'double':
+        need(s.double(), 'There is no take waiting. Record one first.');
+        return 'Kept. Arm your double track, then say go.';
+      case 'undo':
+        return this.undo();
+      default: // playbeat
+        need(this.lastPattern, 'I have not written a beat yet. Try "make a trap beat".');
+        await this.adapter.order('playpattern', { pat: this.lastPattern });
+        return 'Playing the pattern.';
+    }
+  }
+
+  // Take set-up: remember how it was, so it can be undone.
+  setup(text, change) {
+    const s = this.session;
+    if (s.job) throw new Error('A take is rolling. Stop it first.');
+    const was = { style: s.style, punch: { ...s.punch }, selectedLine: s.selectedLine, takeStartBar: s.takeStartBar };
+    change(s);
+    this.record(text, () => {
+      if (s.job) throw new Error('A take is rolling. Stop it first.');
+      s.style = was.style;
+      s.punch = was.punch;
+      s.selectedLine = was.selectedLine;
+      s.takeStartBar = was.takeStartBar;
+      s.emit();
+    });
+    return `${text}.`;
+  }
+
+  // Bars of a lyric section, from the bar numbers in the lyric sheet.
+  sectionRange(name) {
+    const { lines, options } = this.session;
+    const want = sectionKey(name);
+    const inSection = (l) => l.kind === 'line' && l.bar && (sectionKey(l.section) === want || sectionKey(l.section).replace(/\d+$/, '') === want);
+    const first = lines.findIndex(inSection);
+    if (first < 0) throw new Error(`I don't know where the ${name} starts. In Lyrics, put it under [${name[0].toUpperCase()}${name.slice(1)}] and set the bar on its first line.`);
+    const inBar = lines[first].bar;
+    const { section } = lines[first];
+    let last = inBar;
+    for (const l of lines.slice(first)) {
+      if (l.kind === 'section' && l.text !== section) {
+        const next = lines.slice(lines.indexOf(l)).find((x) => x.kind === 'line' && x.bar > last);
+        if (next) return { inBar, outBar: next.bar };
+        break;
+      }
+      if (l.kind === 'line' && l.bar) last = Math.max(last, l.bar);
+    }
+    return { inBar, outBar: last + options.defaultLineBars };
+  }
+
+  do_style({ style }) {
+    return this.setup(describeAction({ type: 'style', style }), (s) => s.setStyle(style));
+  }
+
+  do_punch(a) {
+    const range = a.section ? this.sectionRange(a.section) : { inBar: a.inBar, outBar: a.outBar || a.inBar + this.session.options.defaultLineBars };
+    if (range.outBar <= range.inBar) throw new Error('The punch-out has to be after the punch-in.');
+    return this.setup(`Punch set to bars ${range.inBar}-${range.outBar}`, (s) => {
+      s.selectedLine = null;
+      s.setStyle('punch-in');
+      s.setPunch(range.inBar, range.outBar);
+    });
+  }
+
+  do_start(a) {
+    const bar = a.section ? this.sectionRange(a.section).inBar : a.bar;
+    return this.setup(`One take from bar ${bar}`, (s) => {
+      s.setStyle('one-take');
+      s.setTakeStartBar(bar);
+    });
+  }
+
+  async do_preroll({ bars }) {
+    if (this.session.job) throw new Error('A take is rolling. Stop it first.');
+    const was = this.session.options.preRollBars;
+    const value = Math.min(8, Math.max(0, Math.round(bars)));
+    await this.setPreRoll(value);
+    const text = describeAction({ type: 'preroll', bars: value });
+    this.record(text, () => this.setPreRoll(was));
+    return `${text}.`;
+  }
+
+  async target(said) {
+    const { track, error } = findTrack(await this.adapter.list('tracks'), said, this.session.daw.armed);
+    if (error) throw new Error(error);
+    return { track: track.index, name: track.name };
+  }
+
+  async do_volume({ track, db }) {
+    const t = await this.target(track);
+    const r = await this.adapter.order('nudge', { ...t, db });
+    const text = `${t.name} ${r.was} to ${r.db} dB`;
+    this.record(text, () => this.adapter.order('setvol', { ...t, value: r.prev }));
+    return `${text}.`;
+  }
+
+  async do_pan({ track, pan }) {
+    const t = await this.target(track);
+    const r = await this.adapter.order('setpan', { ...t, value: Math.max(-100, Math.min(100, pan)) / 100 });
+    const text = `${t.name} panned ${panText(pan)}`;
+    this.record(text, () => this.adapter.order('setpan', { ...t, value: r.prev }));
+    return `${text}.`;
+  }
+
+  do_mute(a) {
+    return this.toggle(a, 'setmute', a.on ? 'muted' : 'unmuted');
+  }
+
+  do_solo(a) {
+    return this.toggle(a, 'setsolo', a.on ? 'soloed' : 'unsoloed');
+  }
+
+  async toggle({ track, on }, order, word) {
+    const t = await this.target(track);
+    const r = await this.adapter.order(order, { ...t, on: on ? 1 : 0 });
+    const text = `${t.name} ${word}`;
+    if (Number(r.prev) === (on ? 1 : 0)) return `${t.name} was already ${word}.`;
+    this.record(text, () => this.adapter.order(order, { ...t, on: r.prev }));
+    return `${text}.`;
+  }
+
+  async do_beat(beat) {
+    const roles = [...new Set(beat.patterns.flatMap((p) => p.rows.map((r) => r.role)))];
+    const { map, missing } = mapRoles(await this.adapter.list('channels'), roles);
+    if (!Object.keys(map).length) throw new Error('I need sounds to play. Drop a kick, clap, hat and 808 into the Channel Rack, named that way, then ask again.');
+    const written = []; // newest last
+    const takeBack = async () => {
+      while (written.length) {
+        const w = written[written.length - 1];
+        await this.adapter.order(w.type, w.fields);
+        written.pop();
+      }
+      this.lastPattern = null;
+    };
+    const names = [];
+    try {
+      for (const p of beat.patterns) {
+        const rows = p.rows.filter((r) => map[r.role]);
+        if (!rows.length) continue;
+        const name = `AE ${beat.name} ${p.name}`;
+        const { pat, prevname } = await this.adapter.order('newpattern', { name });
+        written.push({ type: 'namepattern', fields: { pat, name: prevname } });
+        for (const r of rows) {
+          const c = map[r.role];
+          // Only the 808 or bass follows notes; drums stay at the sample's own pitch.
+          const hits = r.hits.map((h) => `${h.step}:${h.velocity}${r.role === 'bass' && h.note ? `:${h.note}` : ''}`).join(' ');
+          const fields = { pat, ch: c.index, name: c.name, hits };
+          written.push({ type: 'clearsteps', fields });
+          await this.adapter.order('steps', fields);
+        }
+        if (!names.length) this.lastPattern = pat;
+        names.push(name);
+      }
+    } catch (err) {
+      await takeBack().catch(() => {});
+      throw err;
+    }
+    this.record(`Wrote ${names.join(' and ')}`, takeBack);
+    const tempo = this.session.daw.tempo;
+    return [
+      `Wrote ${names.length === 1 ? 'a pattern' : `${names.length} patterns`} in FL: ${names.join(', ')}.`,
+      missing.length ? `No channel for ${missing.map((r) => ROLES[r].label).join(', ')}, so I left ${missing.length === 1 ? 'that' : 'those'} out.` : '',
+      beat.bpm && tempo && Math.abs(beat.bpm - tempo) >= 2 ? `It's made for about ${beat.bpm} BPM and your project is at ${tempo}.` : '',
+      'Paint them onto the playlist to build the song; FL doesn\'t let me place them for you.',
+    ].filter(Boolean).join(' ');
+  }
+
+  do_lyrics({ section, lines }) {
+    const before = this.lyrics.get() || '';
+    const after = `${before.trimEnd()}${before.trim() ? '\n\n' : ''}${section ? `[${section}]\n` : ''}${lines.join('\n')}`;
+    this.lyrics.set(after);
+    const text = describeAction({ type: 'lyrics', section, lines });
+    this.record(text, () => {
+      if (this.lyrics.get() !== after) throw new Error('The lyric sheet changed since then. Take the lines out in the Lyrics tab.');
+      this.lyrics.set(before);
+    });
+    return `Added ${lines.length} line${lines.length === 1 ? '' : 's'} to your lyric sheet.`;
+  }
+}

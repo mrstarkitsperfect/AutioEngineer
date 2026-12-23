@@ -5,6 +5,8 @@ import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/
 import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
 import { FL_SUPPORTED } from '../src/core/versions.mjs';
+import { Engineer } from '../src/core/engineer.mjs';
+import { EXAMPLES } from '../src/core/commands.mjs';
 import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
 
 if (!window.ae) {
@@ -41,6 +43,7 @@ const ICONS = {
   expand: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="2" width="10" height="12" rx="2"/></svg>',
   gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>',
   mic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/></svg>',
+  chat: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3.5h12v8H7.5L4.5 14v-2.5H2z"/></svg>',
   booth: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="3" width="13" height="8.5" rx="1.5"/><path d="M5.5 14h5"/></svg>',
 };
 const icon = (name) => h('span', { html: ICONS[name] });
@@ -103,12 +106,19 @@ const ui = {
   bridgeBusy: false,
   addPick: '',
   openChoice: null, // id of the dropdown that is open
+  chatDraft: '',
+  chatFocus: false, // put the cursor back in the Engineer box after a redraw
+  ai: { hasKey: false },
+  aiKeyDraft: '',
+  aiMsg: '',
+  aiBusy: false,
   confirmDelete: null, // preset name waiting for a second click on Delete
 };
 let settings;
 let appInfo;
 let session;
 let adapter;
+let engineer;
 let snap;
 
 const root = document.getElementById('root');
@@ -118,6 +128,7 @@ async function init() {
   appInfo = await ae.appInfo();
   ui.scan = await ae.lastScan();
   ui.detected = await ae.detectDaws();
+  ui.ai = await ae.aiStatus();
   ae.onMode((mode) => {
     ui.mode = mode;
     render(true);
@@ -179,6 +190,14 @@ async function startSession() {
   adapter = await makeAdapter();
   const saved = settings.session || {};
   session = new Session({ adapter, options: settings.options, saved: { ...saved, lines: parseLyrics(settings.lyricsText) } });
+  engineer = adapter ? new Engineer({
+    session,
+    adapter,
+    lyrics: { get: () => settings.lyricsText, set: setLyricsText },
+    setPreRoll: (bars) => setOption('preRollBars', bars),
+    onChange: () => render(true),
+  }) : null;
+  wireAi();
   if (adapter) {
     adapter.on('ports', (p) => {
       ui.ports = p;
@@ -198,6 +217,22 @@ async function startSession() {
     }
   });
   snap = session.snapshot();
+}
+
+// The Engineer only gets the AI when a key is set; plain commands never need it.
+function wireAi() {
+  if (!engineer) return;
+  engineer.askAi = ui.ai.hasKey ? async (request) => {
+    const r = await ae.askAi(request);
+    if (!r.ok) throw new Error(r.error);
+    return r.answer;
+  } : null;
+}
+
+function setLyricsText(text) {
+  save({ lyricsText: text });
+  settings.lyricsText = text;
+  session.setLines(parseLyrics(text));
 }
 
 function handleHotkey(action) {
@@ -233,18 +268,20 @@ function sendBooth() {
 // rendering: rebuild on structural changes, patch live numbers otherwise
 // ---------------------------------------------------------------------------
 let lastKey = '';
+let rebuilding = false;
+let chatSeen = null;
 function structureKey() {
   if (!snap) return `${ui.mode}`;
   const { daw, ...rest } = snap;
   const dawKey = { ...daw, pos: undefined, bar: undefined };
-  const { scan, presetNaming, ...uiRest } = ui;
+  const { scan, presetNaming, chatDraft, aiKeyDraft, ...uiRest } = ui;
   uiRest.naming = presetNaming !== null;
   // The message counters tick every second; they are patched in place (patchLive), so only
   // whether each side has been heard at all changes the layout. Rebuilding every second
   // swallowed clicks and reset open lists.
   const st = adapter?.stats;
   const link = st ? [{ ...st, sent: !!st.sent, received: !!st.received, flHeard: !!st.flHeard, lastAt: undefined, lastType: undefined }, adapter.listPorts?.()] : null;
-  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+  return JSON.stringify([engineer?.snapshot(), link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
 function render(force = false) {
@@ -262,11 +299,25 @@ function render(force = false) {
   lastKey = key;
   // A rebuild makes fresh elements, so carry over where each list was scrolled to.
   const scrolls = new Map([...root.querySelectorAll('[data-scroll]')].map((el) => [el.dataset.scroll, el.scrollTop]));
+  rebuilding = true; // removing the focused box also blurs it; that isn't the artist leaving
   root.replaceChildren(view());
+  rebuilding = false;
   for (const el of root.querySelectorAll('.choice-list')) placeChoiceList(el);
   for (const el of root.querySelectorAll('[data-scroll]')) {
     if (scrolls.has(el.dataset.scroll)) el.scrollTop = scrolls.get(el.dataset.scroll);
     else if (el.classList.contains('choice-list')) el.querySelector('.choice-item.on')?.scrollIntoView({ block: 'nearest' });
+  }
+  // A new message scrolls the chat to the end; other redraws leave it where it was.
+  const chat = root.querySelector('.chat');
+  const newest = engineer?.messages.at(-1)?.id;
+  if (chat && (newest !== chatSeen || engineer.busy)) {
+    chat.scrollTop = chat.scrollHeight;
+    chatSeen = newest;
+  }
+  const box = root.querySelector('.chat-input');
+  if (box && ui.chatFocus) {
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
   }
   patchLive();
 }
@@ -359,7 +410,7 @@ function miniView() {
     h('div', { class: 'status drag', onMousedown: draggable() },
       h('b', {}, s?.status.title || 'AutioEngineer'),
       h('span', {}, `${STYLES[s?.style || 'one-take'].name} · ${takes} take${takes === 1 ? '' : 's'} · `, h('span', { 'data-live': 'bar' }))),
-    h('button', { class: 'icon-btn', title: 'Voice commands are coming in a later build', disabled: true }, icon('mic')),
+    h('button', { class: 'icon-btn', title: 'Tell the engineer what you want', onClick: openEngineer }, icon('chat')),
     goButton('go-mini'),
     h('button', { class: 'icon-btn', title: 'Open panel', onClick: () => setMode('panel') }, icon('expand')));
 }
@@ -376,7 +427,7 @@ function goButton(extra = '') {
 // panel
 // ---------------------------------------------------------------------------
 const TABS = [
-  ['session', 'Session'], ['takes', 'Takes'], ['lyrics', 'Lyrics'], ['plugins', 'Plugins'], ['mix', 'Mix'], ['master', 'Master'],
+  ['session', 'Session'], ['engineer', 'Engineer'], ['takes', 'Takes'], ['lyrics', 'Lyrics'], ['plugins', 'Plugins'], ['mix', 'Mix'], ['master', 'Master'],
 ];
 
 function panelView() {
@@ -406,6 +457,7 @@ function tabView(tab) {
   if (!session) return h('div', { class: 'muted' }, 'Starting…');
   switch (tab) {
     case 'session': return sessionTab();
+    case 'engineer': return engineerTab();
     case 'takes': return takesTab();
     case 'lyrics': return lyricsTab();
     case 'plugins': return pluginsTab();
@@ -722,6 +774,96 @@ function portChecks() {
       h('div', {}, `Inputs: ${seen.inputs.join(', ') || 'none'}`)) : null);
 }
 
+// ---- Engineer tab: say what you want, see the plan, undo any move -------------
+function openEngineer() {
+  ui.tab = 'engineer';
+  ui.chatFocus = true;
+  setMode('panel');
+}
+
+async function sendChat(text) {
+  if (!text.trim() || (engineer.busy && !/^\s*(stop|cut)\s*$/i.test(text))) return;
+  ui.chatDraft = '';
+  ui.tab = 'engineer';
+  await engineer.tell(text);
+}
+
+function engineerTab() {
+  if (!engineer) return h('div', { class: 'card muted' }, 'The Engineer works with FL Studio for now. Pick FL Studio in Settings.');
+  const e = engineer.snapshot();
+  const input = h('textarea', { class: 'chat-input', rows: '2', maxlength: '2000', placeholder: 'Tell me what you want…', value: ui.chatDraft,
+    onInput: (ev) => { ui.chatDraft = ev.target.value; },
+    onFocus: () => { ui.chatFocus = true; },
+    onBlur: () => { if (!rebuilding) ui.chatFocus = false; },
+    onKeydown: (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        sendChat(ui.chatDraft);
+      }
+    } });
+  const undoable = e.log.filter((l) => l.state === 'done').length;
+  return [
+    e.messages.length
+      ? h('div', { class: 'chat', 'data-scroll': 'chat' }, e.messages.map((m) => h('div', { class: `msg ${m.from} ${m.bad ? 'bad' : ''}` },
+        h('div', {}, m.text),
+        m.plan ? h('div', { class: 'plan' },
+          h('ol', {}, m.plan.map((p) => h('li', {}, p.text, p.lines.length ? h('div', { class: 'plan-lines' }, p.lines.map((l) => h('div', {}, l))) : null))),
+          m.planState === 'waiting' ? h('div', { class: 'row' },
+            h('button', { class: 'btn sm primary', disabled: e.busy, onClick: () => engineer.approve(m.id) }, 'Do it'),
+            h('button', { class: 'btn sm ghost', disabled: e.busy, onClick: () => engineer.dismiss(m.id) }, 'No thanks'))
+            : h('div', { class: 'small muted' }, m.planState === 'done' ? 'Approved' : 'Skipped')) : null)),
+      e.busy ? h('div', { class: 'msg ae muted' }, 'Working on it…') : null)
+      : h('div', { class: 'card' },
+        h('h3', {}, 'Your engineer'),
+        h('div', { class: 'small muted', style: 'margin-bottom:8px' }, ui.ai.hasKey
+          ? 'Ask in your own words, about the mix, the next take, a beat or your lyrics. You see the plan before anything moves.'
+          : 'Type a command and it happens in FL. To ask in your own words, turn on AI in Settings.'),
+        h('div', { class: 'row wrap' }, EXAMPLES.map((x) => h('button', { class: 'btn sm', onClick: () => sendChat(x) }, x)))),
+    h('div', { class: 'chat-box' }, input,
+      h('button', { class: 'btn primary', disabled: e.busy, onClick: () => sendChat(ui.chatDraft) }, 'Send')),
+    engineer.lastPattern ? h('button', { class: 'btn sm', disabled: e.busy, onClick: () => sendChat('play the pattern') }, 'Play the pattern') : null,
+    e.log.length ? h('details', { class: 'card', open: ui.logOpen, onToggle: (ev) => { ui.logOpen = ev.target.open; } },
+      h('summary', { class: 'small' }, `What I changed (${undoable})`),
+      h('div', { class: 'list', style: 'margin-top:8px' }, [...e.log].reverse().map((l) => h('div', { class: `item ${l.state === 'undone' ? 'off' : ''}` },
+        h('div', { class: 'main small' }, l.text),
+        l.state === 'undone' ? h('span', { class: 'small muted' }, 'Undone')
+          : h('button', { class: 'btn sm', disabled: e.busy, onClick: () => engineer.undoFromLog(l.id) }, 'Undo'))))) : null,
+  ];
+}
+
+// ---- AI key (Settings) --------------------------------------------------------
+async function saveAiKey() {
+  ui.aiBusy = true;
+  ui.aiMsg = '';
+  render(true);
+  const r = await ae.setAiKey(ui.aiKeyDraft);
+  ui.aiBusy = false;
+  if (r.ok) {
+    ui.aiKeyDraft = '';
+    ui.ai = r;
+    ui.aiMsg = r.remembered ? '' : "This computer can't store the key safely, so you'll need to enter it again next time.";
+    wireAi();
+  } else {
+    ui.aiMsg = r.error;
+  }
+  render(true);
+}
+
+function aiCard() {
+  return h('div', { class: 'card' },
+    h('h3', {}, 'AI'),
+    ui.ai.hasKey
+      ? h('div', { class: 'row' }, h('span', { class: 'pill ok' }, 'On'), h('span', { class: 'small muted' }, 'Using your Claude API key'), h('div', { class: 'spacer' }),
+        h('button', { class: 'btn sm', onClick: async () => { ui.ai = await ae.forgetAiKey(); ui.aiMsg = ''; wireAi(); render(true); } }, 'Remove key'))
+      : h('div', {},
+        h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Lets you ask the Engineer in your own words. Needs a Claude API key from ', h('a', { href: 'https://platform.claude.com/settings/keys', target: '_blank' }, 'the Claude Console'), '. It is billed to your account per request, separate from a Claude subscription.'),
+        h('div', { class: 'row' },
+          h('input', { type: 'password', autocomplete: 'off', placeholder: 'sk-ant-…', style: 'flex:1;min-width:0', value: ui.aiKeyDraft, onInput: (e) => { ui.aiKeyDraft = e.target.value; }, onKeydown: (e) => { if (e.key === 'Enter') saveAiKey(); } }),
+          h('button', { class: 'btn sm primary', disabled: ui.aiBusy, onClick: saveAiKey }, ui.aiBusy ? 'Checking…' : 'Turn on'))),
+    ui.aiMsg ? h('div', { class: 'small', style: 'margin-top:8px;color:var(--warn)' }, ui.aiMsg) : null,
+    h('div', { class: 'small faint', style: 'margin-top:8px' }, 'When you ask in your own words, your message, lyrics, track and sound names, and fader positions go to Claude. Your audio never does. Plain commands stay on this computer.'));
+}
+
 // ---- Takes tab --------------------------------------------------------------
 function takesTab() {
   const s = snap;
@@ -894,6 +1036,7 @@ function settingsTab() {
         settings.dawIds.map((id) => h('button', { class: `btn sm ${id === settings.activeDaw ? 'primary' : ''}`, onClick: async () => { await save({ activeDaw: id }); await startSession(); render(true); } }, DAWS.find((d) => d.id === id)?.name || id))) : null,
       h('div', { class: 'small muted', style: 'margin-top:8px' }, `Supported FL Studio versions: ${FL_SUPPORTED.map((v) => v.label.replace('FL Studio ', '')).reverse().join(', ')}.`)),
     settings.activeDaw === 'fl' && !settings.simulator ? h('div', { class: 'card' }, h('h3', {}, 'FL Studio connection'), portChecks(), flSetupSteps(true)) : null,
+    aiCard(),
     h('div', { class: 'card' },
       h('h3', {}, 'Recording'),
       h('div', { class: 'kv' },

@@ -7,8 +7,10 @@ This is an FL Studio MIDI controller script. It lets the AutioEngineer overlay
 app steer FL Studio over a pair of virtual MIDI ports using SysEx messages.
 
 Rule: FL Studio always records the audio. This script only presses FL's own
-buttons (play, stop, record, song position, markers) and reports back what FL
-is doing (armed mixer tracks, playing, recording, position, tempo).
+buttons (play, stop, record, song position, markers), moves mixer faders, pans,
+mutes and solos, writes step patterns for channels that are already in the
+Channel Rack, and reports back what FL is doing (armed mixer tracks, playing,
+recording, position, tempo).
 
 Install: copy this whole "AutioEngineer" folder into
   Documents/Image-Line/FL Studio/Settings/Hardware/
@@ -18,14 +20,18 @@ Message format (both directions), inside F0 7D 41 45 ... F7:
   type|key=value|key=value      (printable ASCII only)
 """
 
+import math
+
 import device
 import transport
 import mixer
+import channels
+import patterns
 import general
 import ui
 import arrangement
 
-SCRIPT_VERSION = "0.1.2"
+SCRIPT_VERSION = "0.2.0"
 HEADER = bytes([0xF0, 0x7D, 0x41, 0x45])  # 7D = non-commercial ID, "AE"
 FOOTER = bytes([0xF7])
 
@@ -38,7 +44,13 @@ HEARTBEAT_EVERY_IDLES = 50  # send full state about once a second anyway
 # Messages this script sends. FL often puts the "AutioEngineer to FL" output on the
 # same port as the input, so our own messages can come straight back to us. Answering
 # them would loop forever and freeze FL, so they are ignored.
-OWN_TYPES = ("state", "done", "bye", "error")
+OWN_TYPES = ("state", "done", "bye", "error", "tracks", "channels", "did")
+
+STEPS_PER_PATTERN = 16  # one bar in the step sequencer
+STEP_PITCH = 0          # midi.pPitch
+STEP_VELOCITY = 1       # midi.pVelocity
+DONT_PROMPT_NAME = 2    # midi.FFNEP_DontPromptName
+LIST_CHUNK = 12         # names per message, so one SysEx never gets huge
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +94,38 @@ def to_int(value, default=0):
         return int(float(value))
     except (TypeError, ValueError):
         return default
+
+
+def to_float(value, default=0.0):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def fader_guess(value, delta_db):
+    """Fader position that is `delta_db` away from `value`, on FL's fader curve."""
+    gain = (math.exp(value * math.log(11)) - 1) * 10 ** (delta_db / 20.0)
+    return min(1.0, max(0.0, math.log(1 + gain) / math.log(11)))
+
+
+def parse_hits(text):
+    """"0:100 4:90:36" -> [(step, velocity, pitch or None), ...]; bad entries are dropped."""
+    hits = []
+    for item in text.split():
+        parts = item.split(":")
+        step = to_int(parts[0], -1)
+        if not 0 <= step < STEPS_PER_PATTERN:
+            continue
+        velocity = min(127, max(1, to_int(parts[1], 100))) if len(parts) > 1 else 100
+        pitch = min(127, max(0, to_int(parts[2], 60))) if len(parts) > 2 else None
+        hits.append((step, velocity, pitch))
+    return hits
+
+
+class Refused(Exception):
+    """The order can't be done safely; the text is shown to the artist."""
 
 
 def safe(fn, default=None):
@@ -212,7 +256,198 @@ class Bridge:
             self.start_punch(f)
         elif msg_type == "abort":
             self.finish("aborted")
+        elif msg_type == "gettracks":
+            self.send_tracks()
+        elif msg_type == "getchannels":
+            self.send_channels()
+        elif msg_type in ORDERS:
+            self.run_order(msg_type, f)
         self.send_state()
+
+    # -- mixer and patterns (each order answers with one "did") -------------
+
+    def run_order(self, msg_type, f):
+        try:
+            fields = ORDERS[msg_type](self, f)
+            fields["ok"] = 1
+        except Refused as err:
+            fields = {"ok": 0, "message": err}
+        except Exception as err:  # noqa: BLE001 - always answer, so the app never waits
+            log("Error in %s: %s" % (msg_type, err))
+            fields = {"ok": 0, "message": "FL Studio said: %s" % err}
+        fields["id"] = f.get("id", "")
+        self.send("did", fields)
+
+    def send_list(self, msg_type, items):
+        chunks = [items[i:i + LIST_CHUNK] for i in range(0, len(items), LIST_CHUNK)] or [[]]
+        for n, chunk in enumerate(chunks):
+            self.send_items(msg_type, chunk, n, len(chunks))
+
+    def send_items(self, msg_type, chunk, part, parts):
+        fields = {"part": part, "parts": parts}
+        for n, item in enumerate(chunk):
+            fields["i%02d" % n] = item
+        self.send(msg_type, fields)
+
+    def send_tracks(self):
+        """Mixer tracks worth talking about: the master, renamed inserts and armed ones."""
+        items = []
+        for index in range(safe(mixer.trackCount, 0) or 0):
+            name = safe(lambda: mixer.getTrackName(index), "") or ""
+            renamed = name and name != "Insert %d" % index and name != "Current"
+            if index and not renamed and not safe(lambda: mixer.isTrackArmed(index), False):
+                continue
+            db = safe(lambda: mixer.getTrackVolume(index, 1), 0.0)
+            pan = safe(lambda: mixer.getTrackPan(index), 0.0)
+            muted = 1 if safe(lambda: mixer.isTrackMuted(index), False) else 0
+            items.append("%d:%.1f:%.2f:%d:%s" % (index, db, pan, muted, name or "Insert %d" % index))
+        self.send_list("tracks", items)
+
+    def send_channels(self):
+        items = []
+        for index in range(safe(channels.channelCount, 0) or 0):
+            kind = safe(lambda: channels.getChannelType(index), 0)
+            items.append("%d:%d:%s" % (index, kind, safe(lambda: channels.getChannelName(index), "") or ""))
+        self.send_list("channels", items)
+
+    def track_arg(self, f):
+        index = to_int(f.get("track"), -1)
+        if not 0 <= index < (safe(mixer.trackCount, 0) or 0):
+            raise Refused("That mixer track does not exist.")
+        # Inserts can be moved or renamed after the app read the list.
+        name = f.get("name")
+        if name is not None and clean(mixer.getTrackName(index)) != name:
+            raise Refused("The mixer changed since I last looked. Try again.")
+        return index
+
+    def order_nudge(self, f):
+        """Move a fader by `db` decibels."""
+        index = self.track_arg(f)
+        delta = to_float(f.get("db"))
+        before = mixer.getTrackVolume(index)
+        before_db = mixer.getTrackVolume(index, 1)
+        if before <= 0:
+            raise Refused("That fader is all the way down. Raise it in FL first.")
+        target = before_db + delta
+        value = fader_guess(before, delta)
+        mixer.setTrackVolume(index, value)
+        # FL's fader curve differs a little between versions: read the dB back and correct.
+        for _ in range(6):
+            now_db = mixer.getTrackVolume(index, 1)
+            miss = target - now_db
+            if now_db == before_db or abs(miss) < 0.05:
+                break
+            better = fader_guess(value, miss)
+            if better == value:
+                break
+            value = better
+            mixer.setTrackVolume(index, value)
+        return {"prev": "%.6f" % before, "db": "%.1f" % mixer.getTrackVolume(index, 1), "was": "%.1f" % before_db}
+
+    def order_setvol(self, f):
+        """Put a fader back to an exact position (used by undo)."""
+        index = self.track_arg(f)
+        before = mixer.getTrackVolume(index)
+        mixer.setTrackVolume(index, min(1.0, max(0.0, to_float(f.get("value"), before))))
+        return {"prev": "%.6f" % before, "db": "%.1f" % mixer.getTrackVolume(index, 1)}
+
+    def order_setpan(self, f):
+        index = self.track_arg(f)
+        before = mixer.getTrackPan(index)
+        mixer.setTrackPan(index, min(1.0, max(-1.0, to_float(f.get("value")))))
+        return {"prev": "%.4f" % before}
+
+    def order_setmute(self, f):
+        index = self.track_arg(f)
+        before = 1 if mixer.isTrackMuted(index) else 0
+        want = 1 if to_int(f.get("on")) else 0
+        if want != before:
+            mixer.muteTrack(index, want)
+        return {"prev": before}
+
+    def order_setsolo(self, f):
+        index = self.track_arg(f)
+        before = 1 if mixer.isTrackSolo(index) else 0
+        want = 1 if to_int(f.get("on")) else 0
+        if want != before:
+            mixer.soloTrack(index, want)
+        return {"prev": before}
+
+    def not_while_recording(self):
+        if self.job or safe(transport.isRecording, False):
+            raise Refused("Not while recording. Stop the take first.")
+
+    def channel_arg(self, f):
+        index = to_int(f.get("ch"), -1)
+        if not 0 <= index < channels.channelCount():
+            raise Refused("That channel is not in the Channel Rack.")
+        if clean(channels.getChannelName(index)) != f.get("name", ""):
+            raise Refused("The Channel Rack changed since I last looked. Try again.")
+        return index
+
+    def order_newpattern(self, f):
+        """Pick an empty pattern and name it. Never writes over a pattern in use."""
+        self.not_while_recording()
+        back = patterns.patternNumber()
+        patterns.findFirstNextEmptyPat(DONT_PROMPT_NAME)
+        number = patterns.patternNumber()
+        for index in range(channels.channelCount()):
+            for step in range(STEPS_PER_PATTERN):
+                if channels.getGridBit(index, step):
+                    patterns.jumpToPattern(back)
+                    raise Refused("FL didn't give me an empty pattern, so I left everything as it was.")
+        old_name = patterns.getPatternName(number)
+        patterns.setPatternName(number, f.get("name", "AE Beat"))
+        return {"pat": number, "prevname": old_name}
+
+    def order_steps(self, f):
+        """Write one channel's hits into a pattern made by order_newpattern."""
+        self.not_while_recording()
+        index = self.channel_arg(f)
+        number = to_int(f.get("pat"), 0)
+        if number < 1:
+            raise Refused("No pattern to write into.")
+        patterns.jumpToPattern(number)
+        hits = parse_hits(f.get("hits", ""))
+        for step, velocity, pitch in hits:
+            channels.setGridBit(index, step, 1)
+            channels.setStepParameterByIndex(index, number, step, STEP_VELOCITY, velocity)
+            if pitch is not None:
+                channels.setStepParameterByIndex(index, number, step, STEP_PITCH, pitch)
+        return {"count": len(hits)}
+
+    def order_clearsteps(self, f):
+        """Undo of order_steps: take out only the hits the app wrote."""
+        self.not_while_recording()
+        index = self.channel_arg(f)
+        number = to_int(f.get("pat"), 0)
+        if number < 1:
+            raise Refused("No pattern to clear.")
+        patterns.jumpToPattern(number)
+        hits = parse_hits(f.get("hits", ""))
+        for step, _velocity, _pitch in hits:
+            channels.setGridBit(index, step, 0)
+        return {"count": len(hits)}
+
+    def order_namepattern(self, f):
+        number = to_int(f.get("pat"), 0)
+        if number < 1:
+            raise Refused("No pattern to rename.")
+        patterns.setPatternName(number, f.get("name", ""))
+        return {}
+
+    def order_playpattern(self, f):
+        self.not_while_recording()
+        number = to_int(f.get("pat"), 0)
+        if number < 1:
+            raise Refused("No pattern to play.")
+        if safe(transport.isPlaying, False):
+            transport.stop()
+        patterns.jumpToPattern(number)
+        if safe(transport.getLoopMode, 0) == 1:
+            transport.setLoopMode()
+        transport.start()
+        return {}
 
     def song_mode(self):
         if safe(transport.getLoopMode, 1) == 0:
@@ -324,6 +559,20 @@ class Bridge:
             self.send_state()
             if self.idles % POS_EVERY_IDLES == 0 and safe(transport.isPlaying, False):
                 self.send_pos()
+
+
+ORDERS = {
+    "nudge": Bridge.order_nudge,
+    "setvol": Bridge.order_setvol,
+    "setpan": Bridge.order_setpan,
+    "setmute": Bridge.order_setmute,
+    "setsolo": Bridge.order_setsolo,
+    "newpattern": Bridge.order_newpattern,
+    "steps": Bridge.order_steps,
+    "clearsteps": Bridge.order_clearsteps,
+    "namepattern": Bridge.order_namepattern,
+    "playpattern": Bridge.order_playpattern,
+}
 
 
 def log(text):

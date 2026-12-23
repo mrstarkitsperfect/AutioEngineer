@@ -94,3 +94,34 @@ test('FL adapter explains which side of the link is broken', () => {
   none.start();
   assert.match(none.diagnosis().text, /missing loopMIDI ports/);
 });
+
+test('orders and lists: answers find who asked, old scripts and silence are explained', async () => {
+  const midi = fakeMidi();
+  const queue = [];
+  const timers = { ...noTimers, setTimeout: (fn) => queue.push(fn) };
+  const a = new FLStudioAdapter({ midiAccess: midi.access, timers, now: () => 0 });
+  a.start();
+  await assert.rejects(a.order('setmute', {}), /not connected/);
+  midi.fromFl('hello', { major: 21, ppq: 96, script: '0.1.2' });
+  await assert.rejects(a.list('tracks'), /older AutioEngineer script/);
+  midi.fromFl('hello', { major: 21, ppq: 96, script: '0.2.0' });
+
+  const mute = a.order('setmute', { track: 3, on: 1 });
+  const pan = a.order('setpan', { track: 3, value: 0.5 });
+  const [m, p] = midi.sent.slice(-2);
+  midi.fromFl('did', { id: p.fields.id, ok: 0, message: 'nope' });
+  midi.fromFl('did', { id: m.fields.id, ok: 1, prev: 0 });
+  assert.equal((await mute).prev, '0');
+  await assert.rejects(pan, /nope/);
+
+  const list = a.list('tracks');
+  assert.equal(midi.sent.at(-1).type, 'gettracks');
+  midi.fromFl('tracks', { part: 0, parts: 2, i00: '0:0.0:0.00:0:Master', i01: '3:-1.5:-0.20:1:Lead: Vox' });
+  midi.fromFl('tracks', { part: 1, parts: 2, i00: '4:0.0:0.00:0:Beat' });
+  assert.deepEqual((await list)[1], { index: 3, db: -1.5, pan: -0.2, muted: true, name: 'Lead: Vox' });
+  assert.equal((await list).length, 3);
+
+  const silent = a.order('setmute', { track: 3, on: 1 });
+  queue.at(-1)();
+  await assert.rejects(silent, /did not answer/);
+});

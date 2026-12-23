@@ -4,9 +4,12 @@
 import { Emitter } from './emitter.mjs';
 import { toSysex, fromSysex, parseState } from '../core/protocol.mjs';
 import { flSupport } from '../core/versions.mjs';
+import { Requests } from './requests.mjs';
 
 // The FL script version this app expects (fl-script/AutioEngineer/device_AutioEngineer.py).
-export const SCRIPT_VERSION = '0.1.2';
+export const SCRIPT_VERSION = '0.2.0';
+
+const MIXER_SINCE = [0, 2, 0]; // first script version that takes mixer and pattern orders
 
 export const DEFAULT_PORTS = { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' };
 
@@ -25,6 +28,7 @@ export class FLStudioAdapter extends Emitter {
     this.info = null;
     // For the connection check in the app: who hears whom.
     this.stats = { sent: 0, received: 0, flHeard: 0, lastType: '', lastAt: 0 };
+    this.requests = new Requests({ send: (type, fields) => this.send(type, fields), timers });
     this.onMessage = (e) => this.receive(e.data);
   }
 
@@ -38,6 +42,27 @@ export class FLStudioAdapter extends Emitter {
       createTracks: false, // FL scripting can't create tracks; the artist arms an insert
       loadPlugins: false, // comes with the Bridge plugin
     };
+  }
+
+  // Why mixer and pattern orders can't work right now, or '' when they can.
+  ordersBlocked() {
+    if (!this.connected) return 'FL Studio is not connected yet.';
+    const have = String(this.info?.script || '0').split('.').map(Number);
+    const i = MIXER_SINCE.findIndex((v, n) => (have[n] || 0) !== v);
+    if (i >= 0 && (have[i] || 0) < MIXER_SINCE[i]) return 'FL is running an older AutioEngineer script. Open Settings, click "Install it for me", then restart FL Studio.';
+    return '';
+  }
+
+  // Mixer and pattern orders: resolves with FL's answer, rejects with a plain reason.
+  order(type, fields) {
+    const blocked = this.ordersBlocked();
+    return blocked ? Promise.reject(new Error(blocked)) : this.requests.order(type, fields);
+  }
+
+  // 'tracks' (mixer) or 'channels' (Channel Rack)
+  list(name) {
+    const blocked = this.ordersBlocked();
+    return blocked ? Promise.reject(new Error(blocked)) : this.requests.list(name);
   }
 
   // Which ports exist right now (for the setup screen and diagnostics).
@@ -77,6 +102,7 @@ export class FLStudioAdapter extends Emitter {
   }
 
   stopAdapter() {
+    this.requests.failAll('The connection to FL Studio was closed.');
     if (this.helloTimer) this.timers.clearInterval(this.helloTimer);
     if (this.input) this.input.removeEventListener?.('midimessage', this.onMessage);
   }
@@ -162,6 +188,8 @@ export class FLStudioAdapter extends Emitter {
       this.emit('state', this.state);
     } else if (type === 'done') {
       this.emit('done', fields);
+    } else if (this.requests.receive(type, fields)) {
+      // answered whoever asked
     } else if (type === 'error') {
       this.emit('error', fields);
     } else if (type === 'bye') {
