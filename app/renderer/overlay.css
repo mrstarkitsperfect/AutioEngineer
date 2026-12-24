@@ -106,7 +106,7 @@ a { color: var(--accent); }
 .tabs { display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs button {
   border: 0; background: transparent; color: var(--muted);
-  padding: 6px 9px; border-radius: 8px; font-size: 13px; font-weight: 600; white-space: nowrap;
+  padding: 6px; border-radius: 8px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
 }
 .tabs button.on { background: var(--card-2); color: var(--text); }
 .tabs button:hover { color: var(--text); }
@@ -223,3 +223,19 @@ code { background: rgba(0, 0, 0, 0.4); padding: 1px 5px; border-radius: 5px; fon
 .choice-item { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .choice-item:hover { background: rgba(255, 255, 255, 0.08); }
 .choice-item.on { color: var(--accent); }
+
+/* ---------- Engineer tab ---------- */
+.chat { flex: none; display: flex; flex-direction: column; gap: 8px; max-height: 400px; overflow-y: auto; }
+.msg { max-width: 88%; padding: 8px 11px; border-radius: 12px; background: var(--card-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.msg.me { align-self: flex-end; background: rgba(167, 139, 250, 0.2); }
+.msg.ae { align-self: flex-start; }
+.msg.bad { background: rgba(255, 181, 71, 0.12); color: var(--warn); }
+.plan { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); white-space: normal; }
+.plan ol { margin: 0 0 8px; padding-left: 20px; }
+.plan-lines { margin: 4px 0; padding-left: 8px; border-left: 2px solid var(--accent); font-style: italic; }
+.chat-box { display: flex; gap: 8px; align-items: flex-end; }
+.chat-input { flex: 1; min-width: 0; resize: none; user-select: text; }
+summary { cursor: pointer; }
+.voice-bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.voice-bar .btn { display: inline-flex; gap: 6px; align-items: center; }
+.voice-bar .btn svg { width: 14px; height: 14px; display: block; }

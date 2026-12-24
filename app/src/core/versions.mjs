@@ -1,3 +1,8 @@
+// The Bridge this build comes with (bridge/CMakeLists.txt). Before 0.3.0 it couldn't send sound.
+export const BRIDGE_VERSION = '0.3.0';
+
+export const oldBridge = (b) => `The Bridge on ${b.track || 'your insert'} is an older version${b.version ? ` (${b.version})` : ''} that can't send me sound. Close FL Studio, click Reinstall in the Mix tab, then open FL again.`;
+
 // FL Studio versions AutioEngineer supports: the current release plus the two before it.
 // FL Studio 2026 shipped in July 2026 (Image-Line forum, "FL Studio 2026 LATEST RELEASE").
 export const FL_SUPPORTED = [

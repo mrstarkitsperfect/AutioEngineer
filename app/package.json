@@ -1,7 +1,7 @@
 {
   "name": "autioengineer",
   "productName": "AutioEngineer",
-  "version": "0.2.0",
+  "version": "0.5.1",
   "description": "AI recording engineer overlay for your DAW. Prototype: FL Studio.",
   "type": "module",
   "main": "main.mjs",
@@ -24,7 +24,16 @@
       "preload.cjs",
       "renderer/**",
       "src/**",
-      "package.json"
+      "models/**",
+      "package.json",
+      "!node_modules/onnxruntime-web/{lib,docs,types}/**",
+      "!node_modules/onnxruntime-web/dist/**",
+      "node_modules/onnxruntime-web/dist/ort.node.min.mjs",
+      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}",
+      "!node_modules/tesseract.js/{dist,docs,examples,benchmarks,tests}/**",
+      "!node_modules/tesseract.js-core/*.wasm.js",
+      "!node_modules/@node-llama-cpp/*-cuda*/**",
+      "!node_modules/node-llama-cpp/{llama/llama.cpp,templates,docs}/**"
     ],
     "extraResources": [
       {
@@ -50,6 +59,29 @@
       "target": "zip",
       "category": "public.app-category.music",
       "identity": null
-    }
+    },
+    "asarUnpack": [
+      "node_modules/node-llama-cpp/**",
+      "node_modules/@node-llama-cpp/**",
+      "models/reading/**",
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**",
+      "node_modules/bmp-js/**",
+      "node_modules/idb-keyval/**",
+      "node_modules/is-url/**",
+      "node_modules/node-fetch/**",
+      "node_modules/whatwg-url/**",
+      "node_modules/webidl-conversions/**",
+      "node_modules/tr46/**",
+      "node_modules/opencollective-postinstall/**",
+      "node_modules/regenerator-runtime/**",
+      "node_modules/wasm-feature-detect/**",
+      "node_modules/zlibjs/**"
+    ]
+  },
+  "dependencies": {
+    "node-llama-cpp": "3.22.5",
+    "onnxruntime-web": "1.31.1",
+    "tesseract.js": "7.0.0"
   }
 }
