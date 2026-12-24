@@ -113,3 +113,12 @@ test('listening without a Bridge or without sound says so', async () => {
   await quiet.engineer.tell('listen to the mix');
   assert.match(quiet.last().text, /didn't hear anything on Master/);
 });
+
+test('a Bridge too old to send sound is named, not blamed on silence', async () => {
+  const { engineer, last, link } = studio({ 'Lead Vox': voice, Master: voice });
+  for (const b of link.bridges) Object.assign(b, { hears: false, version: '0.2.0' });
+  await engineer.tell('listen to the mix');
+  assert.match(last().text, /older version \(0\.2\.0\).*Reinstall/);
+  await engineer.tell('do my vocals sound good');
+  assert.match(last().text, /older version \(0\.2\.0\)/);
+});

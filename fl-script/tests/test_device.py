@@ -50,6 +50,8 @@ class FakeFL:
             ["Mystery", 0.5, lambda v: ""],
             ["Ratio", 0.0, lambda v: "%.1f:1" % (1 + 19 * v)],
         ])}
+        self.late = 0  # idles before a move is carried out: FL 2026 isn't instant
+        self.moves = []  # [idles left, move]
         self.stuck_empty = False  # findFirstNextEmptyPat that stays where it is
 
     def db(self, i):
@@ -102,6 +104,20 @@ class FakeFL:
         elif not capturing and self._rec_from is not None:
             self.recorded_ranges.append((self._rec_from, self.pos))
             self._rec_from = None
+
+    def tick(self):
+        for move in self.moves:
+            move[0] -= 1
+        while self.moves and self.moves[0][0] <= 0:
+            self.moves.pop(0)[1]()
+
+    def later(self, setter):
+        def call(*args):
+            if self.late and args[-1:] != (4,):  # 4 is REC_GetValue: only asks
+                self.moves.append([self.late, lambda: setter(*args)])
+                return None
+            return setter(*args)
+        return call
 
     def advance(self, ticks):
         if self.playing:
@@ -187,7 +203,8 @@ class FakeFL:
         for name, attrs in modules.items():
             mod = types.ModuleType(name)
             for key, value in attrs.items():
-                setattr(mod, key, value)
+                moves = name in ("mixer", "plugins") and key.startswith(("set", "mute", "solo"))
+                setattr(mod, key, fl.later(value) if moves or key == "processRECEvent" else value)
             sys.modules[name] = mod
 
 
@@ -234,6 +251,7 @@ class BridgeTests(unittest.TestCase):
     def idle(self, n=1, ticks=12):
         for _ in range(n):
             self.fl.advance(ticks)
+            self.fl.tick()
             self.script.OnIdle()
 
     def test_hello_reports_version_and_armed_track(self):
@@ -399,6 +417,12 @@ class BridgeTests(unittest.TestCase):
     def did(self, text):
         self.fl.sent.clear()
         self.send(text)
+        for _ in range(400):  # 8 seconds, which is how long the app waits
+            found = [m for m in messages(self.fl) if m.startswith("did|")]
+            if found:
+                break
+            self.idle(ticks=0)
+        self.idle(5, ticks=0)
         found = [m for m in messages(self.fl) if m.startswith("did|")]
         self.assertEqual(len(found), 1, "every order gets exactly one answer")
         return self.script.decode(found[0])[1]
@@ -502,6 +526,38 @@ class BridgeTests(unittest.TestCase):
         for text in echoes:
             self.send(text)
         self.assertEqual(messages(self.fl), [])
+
+    def test_orders_wait_their_turn_and_each_gets_an_answer(self):
+        self.fl.late = 2
+        for n in range(3):
+            self.send("nudge|id=n%d|track=3|name=Lead Vox|db=-1" % n)
+        self.idle(200, ticks=0)
+        answers = [self.script.decode(m)[1] for m in messages(self.fl) if m.startswith("did|")]
+        self.assertEqual([(a["id"], a["ok"]) for a in answers], [("n0", "1"), ("n1", "1"), ("n2", "1")])
+        self.assertAlmostEqual(self.fl.db(3), -3.0, delta=0.2)
+
+    def test_goes_quiet_when_the_app_closes_and_wakes_on_hello(self):
+        self.send("hello")
+        self.send("leave")
+        self.fl.sent.clear()
+        self.idle(200)
+        self.assertEqual(messages(self.fl), [])
+        self.send("hello")
+        self.assertTrue(any(m.startswith("hello|") for m in messages(self.fl)))
+
+    def test_a_take_still_ends_after_the_app_closes(self):
+        self.send("take|id=t|start=0|end=384")
+        self.send("leave")
+        self.idle(100)
+        self.assertFalse(self.fl.playing or self.fl.recording)
+
+
+class LateBridgeTests(BridgeTests):
+    """Everything again, on an FL that carries out each move a moment later, like FL 2026."""
+
+    def setUp(self):
+        super().setUp()
+        self.fl.late = 3
 
 
 if __name__ == "__main__":

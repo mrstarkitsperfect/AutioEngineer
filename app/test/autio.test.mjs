@@ -102,3 +102,15 @@ test('every topic the model can name has an answer', () => {
   for (const k of Object.keys(ANSWERS)) assert.ok(vocab.includes(k), k);
   for (const k of Object.keys(FIXES)) assert.ok(vocab.includes(k), k);
 });
+
+test('zero is a number, the bottom is the bottom', () => {
+  const knob = (text) => ask(text).actions.find((a) => a.type === 'knob');
+  assert.equal(knob("set the limiter's output to zero")?.to, 0);
+  assert.equal(knob('set the output on the compressor to 0')?.to, 0);
+  assert.equal(knob('turn the reverb mix all the way down')?.at, 'min');
+});
+
+test('understands whose control it is', () => {
+  const knob = (text) => ask(text).actions.find((a) => a.type === 'knob');
+  for (const text of ["turn up the compressor's ratio", 'turn up the compressor’s ratio', "turn down Pro-Q's output"]) assert.doesNotMatch(knob(text)?.plugin ?? "'s", /['’]/, text);
+});

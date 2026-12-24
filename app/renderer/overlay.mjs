@@ -4,7 +4,7 @@ import { Session, STYLES } from '../src/core/session.mjs';
 import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/core/lyrics.mjs';
 import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
-import { FL_SUPPORTED } from '../src/core/versions.mjs';
+import { BRIDGE_VERSION, FL_SUPPORTED } from '../src/core/versions.mjs';
 import { Engineer } from '../src/core/engineer.mjs';
 import { Voice } from './voice.mjs';
 import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
@@ -196,6 +196,8 @@ async function makeAdapter() {
   }
   return new FLStudioAdapter({ midiAccess, ports: settings.midiPorts });
 }
+
+window.addEventListener('pagehide', () => adapter?.leave?.());
 
 let penNews = () => {}; // the lyric writer's percent or next line
 ae.onPen?.((news) => penNews(news));
@@ -553,6 +555,7 @@ function mixTab() {
   }
 
   const chain = b.chain || [];
+  const outdated = ui.bridges.some((x) => x.version !== BRIDGE_VERSION);
   const latency = chain.filter((s) => !s.bypass).reduce((n, s) => n + (s.latency || 0), 0);
   out.push(h('div', { class: 'card' },
     h('div', { class: 'row' },
@@ -562,6 +565,10 @@ function mixTab() {
         ? choice('bridge', b.id, ui.bridges.map((x) => ({ value: x.id, label: x.track || 'Unnamed insert' })), (v) => { ui.bridgeSel = v; }, { cls: 'small' })
         : h('span', { class: 'pill st-works-full' }, b.track || 'Bridge connected')),
     h('div', { class: 'small muted', style: 'margin-top:4px' }, `${chain.length} plugin${chain.length === 1 ? '' : 's'}${latency ? ` · ${latency} samples latency` : ''}${b.sampleRate ? ` · ${Math.round(b.sampleRate / 100) / 10} kHz` : ''}`),
+    outdated ? h('div', { class: 'small', style: 'margin-top:8px' },
+      h('span', { style: 'color:var(--warn)' }, `FL is running an older Bridge${b.version ? ` (${b.version})` : ''}, so Autio can't hear through it. Close FL Studio, reinstall it here, then open FL again. `),
+      h('button', { class: 'btn sm', disabled: ui.bridgeBusy, onClick: runInstallBridge }, 'Reinstall'),
+      ui.installBridgeMsg ? h('div', { style: 'margin-top:6px;color:var(--warn);user-select:text' }, ui.installBridgeMsg) : null) : null,
     chain.length ? h('div', { class: 'list', style: 'margin-top:8px' }, chain.map((slot, i) => h('div', { class: `item ${slot.bypass ? 'off' : ''}`, style: 'flex-wrap:wrap' },
       h('div', { class: 'main' },
         h('div', { class: 'name' }, `${i + 1}. ${slot.name}`),

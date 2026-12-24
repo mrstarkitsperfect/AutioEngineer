@@ -2,7 +2,7 @@
 // pattern order, and sends its track and channel lists in numbered parts.
 
 export class Requests {
-  constructor({ send, timers = globalThis, timeoutMs = 4000 }) {
+  constructor({ send, timers = globalThis, timeoutMs = 10000 }) {
     this.send = send;
     this.timers = timers;
     this.timeoutMs = timeoutMs;

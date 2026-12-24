@@ -22,6 +22,7 @@ Message format (both directions), inside F0 7D 41 45 ... F7:
 
 import math
 import re
+import types
 
 import device
 import transport
@@ -38,7 +39,7 @@ try:
 except ImportError:  # very old FL Studio
     plugins = None
 
-SCRIPT_VERSION = "0.4.0"
+SCRIPT_VERSION = "0.4.2"
 EQ_API = 35  # first scripting version with the mixer EQ
 HEADER = bytes([0xF0, 0x7D, 0x41, 0x45])  # 7D = non-commercial ID, "AE"
 FOOTER = bytes([0xF7])
@@ -61,6 +62,7 @@ DONT_PROMPT_NAME = 2    # midi.FFNEP_DontPromptName
 KNOB_CHUNK = 16         # plugin controls per message
 MIX_FULL = 12800        # a slot's mix knob all the way up
 KNOB_LAST = 4096        # past this, FL lists MIDI messages instead of a VST's controls
+SETTLE_IDLES = 10       # how long to wait for FL to follow a move (about 0.2 s)
 LIST_CHUNK = 12         # names per message, so one SysEx never gets huge
 
 
@@ -121,16 +123,55 @@ def fader_guess(value, delta_db):
     return min(1.0, max(0.0, math.log(1 + gain) / math.log(11)))
 
 
-def home_in(put, read, want):
-    """Turn a 0-1 knob until its reading (which rises with the knob) is `want`."""
-    low, high = 0.0, 1.0
-    for _ in range(14):
-        middle = (low + high) / 2
-        put(middle)
-        if read() < want:
-            low = middle
+def settle(read, old):
+    """After a move: wait until FL's reading leaves `old` and holds still, then return it.
+
+    FL 2026 carries out a move a moment later, so reading straight back shows the old value.
+    Older versions follow at once and never wait here. FL can only get on with it while the
+    script isn't running, so this is a generator: each `yield` is one OnIdle.
+    """
+    last = read()
+    if last != old:
+        return last
+    for _ in range(SETTLE_IDLES):
+        yield
+        now = read()
+        if now != old and now == last:
+            break
+        last = now
+    return last
+
+
+def land(put, read, want, low, high, close=0.0, steps=20):
+    """Turn a 0-1 control until it reads `want`. low and high are its readings at 0 and 1.
+
+    Returns (how far off, position, reading) of the best spot, and leaves the control there.
+    """
+    a, b = (0.0, low), (1.0, high)
+    rising = high > low
+    best, was, at, moved = None, read(), None, False
+    for n in range(steps):
+        share = (want - a[1]) / (b[1] - a[1]) if n % 2 == 0 and a[1] != b[1] else 0.5
+        share = min(1.0, max(0.0, share)) if n == 0 else min(0.98, max(0.02, share))
+        at = a[0] + (b[0] - a[0]) * share
+        put(at)
+        now = yield from settle(read, was)
+        if now is None:
+            break
+        moved = moved or now != was
+        was = now
+        if best is None or abs(now - want) < best[0]:
+            best = (abs(now - want), at, now)
+        if best[0] <= close or (n == 2 and not moved):  # there, or it isn't listening
+            break
+        if (now < want) == rising:
+            a = (at, now)
         else:
-            high = middle
+            b = (at, now)
+    if best and best[1] != at:
+        put(best[1])
+        yield from settle(read, was)
+    return best
 
 
 READING = re.compile(r"([-+]?\d+(?:[.,]\d+)?)\s*(khz|hz|k|ms|sec|s|db|%)?(?![a-z])", re.I)
@@ -186,6 +227,9 @@ class Bridge:
         self.idles = 0
         self.last_state = ""
         self.last_pos = None
+        self.work = []  # orders under way: [generator, order id], one at a time
+        self.working = False
+        self.quiet = False  # the app said it is closing
         self.job = None  # current take or punch the app asked for
 
     # -- sending -----------------------------------------------------------
@@ -266,6 +310,10 @@ class Bridge:
                 log("Our own messages are coming back (the Output 'AutioEngineer to FL' shares our port). Ignoring them.")
             return
         self.heard += 1
+        # Closing a MIDI input while messages pour in can hang Windows, so the app says goodbye first.
+        self.quiet = msg_type == "leave"
+        if self.quiet:
+            return
         if msg_type == "hello":
             if self.heard == 1:
                 log("Heard the AutioEngineer app.")
@@ -308,16 +356,36 @@ class Bridge:
     # -- mixer and patterns (each order answers with one "did") -------------
 
     def run_order(self, msg_type, f):
-        try:
-            fields = ORDERS[msg_type](self, f)
-            fields["ok"] = 1
-        except Refused as err:
-            fields = {"ok": 0, "message": err}
-        except Exception as err:  # noqa: BLE001 - always answer, so the app never waits
-            log("Error in %s: %s" % (msg_type, err))
-            fields = {"ok": 0, "message": "FL Studio said: %s" % err}
-        fields["id"] = f.get("id", "")
-        self.send("did", fields)
+        self.work.append([self.carry_out(msg_type, f), f.get("id", "")])
+        if len(self.work) == 1:
+            self.go_on()
+
+    def carry_out(self, msg_type, f):
+        fields = ORDERS[msg_type](self, f)
+        if isinstance(fields, types.GeneratorType):
+            fields = yield from fields
+        return fields
+
+    def go_on(self):
+        """Carry on with the order under way until it has to wait for FL, then with the next."""
+        while self.work and not self.working:  # FL may call us again in the middle of a move
+            steps, order_id = self.work[0]
+            self.working = True
+            try:
+                next(steps)
+                return
+            except StopIteration as end:
+                fields = dict(end.value, ok=1)
+            except Refused as err:
+                fields = {"ok": 0, "message": err}
+            except Exception as err:  # noqa: BLE001 - always answer, so the app never waits
+                log("Error in an order: %s" % err)
+                fields = {"ok": 0, "message": "FL Studio said: %s" % err}
+            finally:
+                self.working = False
+            self.work.pop(0)
+            fields["id"] = order_id
+            self.send("did", fields)
 
     def send_list(self, msg_type, items):
         chunks = [items[i:i + LIST_CHUNK] for i in range(0, len(items), LIST_CHUNK)] or [[]]
@@ -406,38 +474,27 @@ class Bridge:
         def read():
             return reading(self.shown(param, index, slot))
 
+        def position():
+            return plugins.getParamValue(param, index, slot)
+
         if "goal" in f:
-            goal = to_float(f.get("goal"))
+            goal, first = to_float(f.get("goal")), read()
             put(0.0)
-            low = read()
+            low = yield from settle(read, first)
             put(1.0)
-            high = read()
+            high = yield from settle(read, low)
             if low is None or high is None or low == high:
                 put(before)
                 raise Refused("That plugin doesn't show me its numbers, so I can only turn it up or down.")
-            a, b, best = 0.0, 1.0, (abs(low - goal), 0.0)
-            best = min(best, (abs(high - goal), 1.0))
-            for _ in range(18):
-                middle = (a + b) / 2
-                put(middle)
-                now = read()
-                if now is None:
-                    break
-                best = min(best, (abs(now - goal), middle))
-                if (now < goal) == (high > low):
-                    a = middle
-                else:
-                    b = middle
-            if best[0] > max(1.0, abs(goal) * 0.15):
+            best = yield from land(put, read, goal, low, high)
+            if best is None or best[0] > max(1.0, abs(goal) * 0.15):
                 put(before)
                 raise Refused("It only goes from %g to %g." % (min(low, high), max(low, high)))
-            put(best[1])
-        elif "by" in f:
-            put(before + to_float(f.get("by")))
         else:
-            put(to_float(f.get("value"), before))
-        return {"prev": "%.6f" % before, "was": was, "value": "%.6f" % plugins.getParamValue(param, index, slot),
-                "now": self.shown(param, index, slot)}
+            want = before + to_float(f.get("by")) if "by" in f else to_float(f.get("value"), before)
+            put(want)
+            yield from settle(position, before)
+        return {"prev": "%.6f" % before, "was": was, "value": "%.6f" % position(), "now": self.shown(param, index, slot)}
 
     def order_look(self, f):
         """What is in front in FL, and what the mouse is on (FL's own hint)."""
@@ -460,10 +517,14 @@ class Bridge:
         if slot < 0:
             raise Refused("That one makes the sound itself, so mute its channel instead.")
         event = mixer.getTrackPluginId(index, slot) + midi.REC_Plug_MixLevel
-        before = general.processRECEvent(event, 0, midi.REC_GetValue)
+
+        def read():
+            return general.processRECEvent(event, 0, midi.REC_GetValue)
+
+        before = read()
         want = int(round(MIX_FULL * min(1.0, max(0.0, to_float(f.get("level"), 1.0)))))
         general.processRECEvent(event, want, midi.REC_Control | midi.REC_UpdateControl)
-        if general.processRECEvent(event, 0, midi.REC_GetValue) != want:
+        if want != before and (yield from settle(read, before)) != want:
             raise Refused("FL didn't let me turn that slot.")
         return {"prev": "%.5f" % (before / float(MIX_FULL)), "level": "%.5f" % (want / float(MIX_FULL))}
 
@@ -487,10 +548,14 @@ class Bridge:
             raise Refused("That fader is all the way down. Raise it in FL first.")
         target = before_db + delta
         value = fader_guess(before, delta)
+
+        def read():
+            return mixer.getTrackVolume(index, 1)
+
         mixer.setTrackVolume(index, value)
+        now_db = yield from settle(read, before_db)
         # FL's fader curve differs a little between versions: read the dB back and correct.
         for _ in range(6):
-            now_db = mixer.getTrackVolume(index, 1)
             miss = target - now_db
             if now_db == before_db or abs(miss) < 0.05:
                 break
@@ -499,35 +564,38 @@ class Bridge:
                 break
             value = better
             mixer.setTrackVolume(index, value)
-        return {"prev": "%.6f" % before, "db": "%.1f" % mixer.getTrackVolume(index, 1), "was": "%.1f" % before_db}
+            now_db = yield from settle(read, now_db)
+        return {"prev": "%.6f" % before, "db": "%.1f" % now_db, "was": "%.1f" % before_db}
+
+    def turn(self, read, put, want):
+        """Set something to an exact value and wait for FL to follow. Returns what it was."""
+        before = read()
+        if want != before:
+            put(want)
+            yield from settle(read, before)
+        return before
 
     def order_setvol(self, f):
         """Put a fader back to an exact position (used by undo)."""
         index = self.track_arg(f)
-        before = mixer.getTrackVolume(index)
-        mixer.setTrackVolume(index, min(1.0, max(0.0, to_float(f.get("value"), before))))
+        want = min(1.0, max(0.0, to_float(f.get("value"), mixer.getTrackVolume(index))))
+        before = yield from self.turn(lambda: mixer.getTrackVolume(index), lambda v: mixer.setTrackVolume(index, v), want)
         return {"prev": "%.6f" % before, "db": "%.1f" % mixer.getTrackVolume(index, 1)}
 
     def order_setpan(self, f):
         index = self.track_arg(f)
-        before = mixer.getTrackPan(index)
-        mixer.setTrackPan(index, min(1.0, max(-1.0, to_float(f.get("value")))))
+        want = min(1.0, max(-1.0, to_float(f.get("value"))))
+        before = yield from self.turn(lambda: mixer.getTrackPan(index), lambda v: mixer.setTrackPan(index, v), want)
         return {"prev": "%.4f" % before}
 
     def order_setmute(self, f):
-        index = self.track_arg(f)
-        before = 1 if mixer.isTrackMuted(index) else 0
-        want = 1 if to_int(f.get("on")) else 0
-        if want != before:
-            mixer.muteTrack(index, want)
+        index, want = self.track_arg(f), 1 if to_int(f.get("on")) else 0
+        before = yield from self.turn(lambda: 1 if mixer.isTrackMuted(index) else 0, lambda v: mixer.muteTrack(index, v), want)
         return {"prev": before}
 
     def order_setsolo(self, f):
-        index = self.track_arg(f)
-        before = 1 if mixer.isTrackSolo(index) else 0
-        want = 1 if to_int(f.get("on")) else 0
-        if want != before:
-            mixer.soloTrack(index, want)
+        index, want = self.track_arg(f), 1 if to_int(f.get("on")) else 0
+        before = yield from self.turn(lambda: 1 if mixer.isTrackSolo(index) else 0, lambda v: mixer.soloTrack(index, v), want)
         return {"prev": before}
 
     def order_settempo(self, f):
@@ -535,15 +603,18 @@ class Bridge:
         bpm = to_float(f.get("bpm"))
         if not 10 <= bpm <= 522:
             raise Refused("FL's tempo goes from 10 to 522 BPM.")
-        before = mixer.getCurrentTempo() / 1000.0
-        general.processRECEvent(midi.REC_Tempo, int(round(bpm * 1000)), midi.REC_Control | midi.REC_UpdateControl)
-        return {"prev": "%.3f" % before, "bpm": "%.3f" % (mixer.getCurrentTempo() / 1000.0)}
+
+        def put(value):
+            general.processRECEvent(midi.REC_Tempo, value, midi.REC_Control | midi.REC_UpdateControl)
+
+        before = yield from self.turn(mixer.getCurrentTempo, put, int(round(bpm * 1000)))
+        return {"prev": "%.3f" % (before / 1000.0), "bpm": "%.3f" % (mixer.getCurrentTempo() / 1000.0)}
 
     def order_setwidth(self, f):
         """Stereo separation knob: -1 is mono, 0 is untouched, 1 is widest."""
         index = self.track_arg(f)
-        before = mixer.getTrackStereoSep(index)
-        mixer.setTrackStereoSep(index, min(1.0, max(-1.0, to_float(f.get("value")))))
+        want = min(1.0, max(-1.0, to_float(f.get("value"))))
+        before = yield from self.turn(lambda: mixer.getTrackStereoSep(index), lambda v: mixer.setTrackStereoSep(index, v), want)
         return {"prev": "%.4f" % before}
 
     def eq_arg(self, f):
@@ -559,23 +630,30 @@ class Bridge:
         """Move one band of the insert's built-in EQ by `db`, around `hz`."""
         index, band = self.eq_arg(f)
         gain, freq = mixer.getEqGain(index, band), mixer.getEqFrequency(index, band)
-        was = mixer.getEqGain(index, band, 1)
+
+        def db():
+            return mixer.getEqGain(index, band, 1)
+
+        was, hz = db(), to_float(f.get("hz"))
+        want = min(18.0, max(-18.0, was + to_float(f.get("db"))))
         # FL takes knob positions, not dB or Hz, so home in on the reading we want.
-        if to_float(f.get("hz")):
-            home_in(lambda v: mixer.setEqFrequency(index, band, v), lambda: mixer.getEqFrequency(index, band, 1), to_float(f.get("hz")))
-        home_in(lambda v: mixer.setEqGain(index, band, v), lambda: mixer.getEqGain(index, band, 1), was + to_float(f.get("db")))
-        if abs(mixer.getEqGain(index, band, 1) - min(18.0, max(-18.0, was + to_float(f.get("db"))))) > 1:
+        if hz > 0:
+            yield from land(lambda v: mixer.setEqFrequency(index, band, v), lambda: math.log(max(1.0, mixer.getEqFrequency(index, band, 1))),
+                            math.log(hz), math.log(20), math.log(20000), 0.01)
+        best = yield from land(lambda v: mixer.setEqGain(index, band, v), db, want, -18.0, 18.0, 0.05)
+        if best is None or best[0] > 1:
             mixer.setEqGain(index, band, gain)
             mixer.setEqFrequency(index, band, freq)
             raise Refused("The EQ didn't follow, so I put it back.")
         return {"prevgain": "%.6f" % gain, "prevfreq": "%.6f" % freq, "was": "%.1f" % was,
-                "db": "%.1f" % mixer.getEqGain(index, band, 1), "hz": "%d" % mixer.getEqFrequency(index, band, 1)}
+                "db": "%.1f" % db(), "hz": "%d" % mixer.getEqFrequency(index, band, 1)}
 
     def order_puteq(self, f):
         """Put one EQ band back to exact knob positions (used by undo)."""
         index, band = self.eq_arg(f)
-        mixer.setEqGain(index, band, min(1.0, max(0.0, to_float(f.get("gain"), 0.5))))
-        mixer.setEqFrequency(index, band, min(1.0, max(0.0, to_float(f.get("freq"), 0.5))))
+        for key, read, put in (("gain", mixer.getEqGain, mixer.setEqGain), ("freq", mixer.getEqFrequency, mixer.setEqFrequency)):
+            want = min(1.0, max(0.0, to_float(f.get(key), 0.5)))
+            yield from self.turn(lambda: read(index, band), lambda v: put(index, band, v), want)  # noqa: B023 - used right here
         return {}
 
     def not_while_recording(self):
@@ -758,6 +836,9 @@ class Bridge:
     def on_idle(self):
         self.idles += 1
         self.tick_job()
+        self.go_on()
+        if self.quiet:
+            return
         if self.idles % HEARTBEAT_EVERY_IDLES == 0:
             self.send_state(force=True)
         else:

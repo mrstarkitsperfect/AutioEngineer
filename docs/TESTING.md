@@ -10,7 +10,7 @@ It takes about 15 minutes. Do it on Windows with FL Studio 2024, 2025 or 2026 (t
 
 Pick one.
 
-**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.5.0-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
+**A. Download the .exe (easiest).** Open the pull request on GitHub, click **Checks**, open the **CI** run, scroll to **Artifacts**, and download **AutioEngineer-windows**. Unzip it and run `AutioEngineer-0.5.1-win-portable.exe`. Windows SmartScreen will warn you because the app isn't code-signed yet: click **More info**, then **Run anyway**.
 
 **B. Run from the code.** Install [Node.js 22 LTS](https://nodejs.org), then in a terminal:
 
@@ -37,8 +37,8 @@ npm start
 The connection card on the Session tab counts the messages going each way and says what to fix. To check FL's side:
 
 1. In FL, open **Options > File** and look at **User data folder**. The script must be in `<that folder>\FL Studio\Settings\Hardware\AutioEngineer`. If the app didn't put it there, click **Pick FL's folder** and choose that folder. Then restart FL, because FL only finds new scripts when it starts.
-2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. FL may put the Output `AutioEngineer to FL` on the same port too; that's fine since script 0.1.2, which ignores its own messages coming back.
-3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.4.0 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
+2. In **Options > MIDI settings**, the Input `AutioEngineer to FL` must be **Enabled** with Controller type **AutioEngineer**, not "generic controller". The Output `AutioEngineer from FL` must use the same Port number. FL 2026 puts the Output `AutioEngineer to FL` on that port too, every time it starts, and answers there. Leave it: since build 0.5.1 the app listens to both cables. Close any other app that uses these two cables (such as Friday) while you test.
+3. Open **View > Script output** and choose **AutioEngineer**. You should see "Script 0.4.2 loaded" and then "Heard the AutioEngineer app". If it says "Output port NOT assigned", fix the Output port number from step 2.
 
 ## 3. First run and overlay
 
@@ -105,7 +105,7 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 | Plugins tab > **Test plugins** | A progress bar while each VST3 is loaded in its own sandbox. It can take a few minutes the first time. Afterwards plugins show **Works fully** or **Crashed in test**, with a reason. VST2, CLAP and FL stock plugins stay "Works (basic)" |
 | If a plugin pops up a license or sign-in window during the test | It is marked "Froze…". Open it once in FL, then click Test plugins again |
 | Mix tab > **Install the Bridge** | Windows asks for admin rights (click Yes). It says it went to `C:\Program Files\Common Files\VST3` |
-| If you click No on the admin prompt | It goes to `...\AppData\Local\Programs\Common\VST3` instead, which FL 21 does not load VST3 plugins from. Click Reinstall and allow it |
+| If you click No on the admin prompt | It goes to `...\AppData\Local\Programs\Common\VST3` instead, which FL does not load VST3 plugins from. Click Reinstall and allow it |
 | FL: Options > Manage plugins > **Find plugins** | "AutioEngineer Bridge" is listed with status "ok" and the scan finishes (it must not hang on the Bridge) |
 | Name your vocal insert "Vocal", put AutioEngineer Bridge in one of its slots | The Bridge window says "Connected to the AutioEngineer app" with the insert name. The Mix tab shows "Vocal chain" with a purple pill |
 | Mix tab > Add a plugin (e.g. an EQ) > **Add** | It appears in the chain in the app and in the Bridge window in FL. You hear it on the vocal |
@@ -116,7 +116,7 @@ The Bridge is a plugin you put on your vocal insert in FL. AutioEngineer loads y
 
 ## 8. Engineer tab (build 0.4)
 
-Install the FL script again from Settings and restart FL Studio first. This build needs script 0.4.0.
+Install the FL script again from Settings and restart FL Studio first. This build needs script 0.4.2. In FL 2026 a fader or EQ lands a moment after you ask, and the answer waits for it.
 
 Use a copy of a project for this part. Name a few mixer inserts first, such as "Lead Vox", "Double" and "Beat". Keep FL's mixer visible so you can watch it move.
 
@@ -134,9 +134,10 @@ Use a copy of a project for this part. Name a few mixer inserts first, such as "
 | `my vocal feels buried` | A short answer with a numbered plan. Nothing moves until you click **Do it** or type `yes` |
 | `a little more`, then `do the same to the double` | It carries on from the last move |
 | `check my mix` | It looks at your faders and suggests a list of moves |
-| `my vocal sounds muddy` | On newer FL versions it offers an EQ cut on the insert. On FL 21 it tells you what to turn by hand |
+| `my vocal sounds muddy` | It offers an EQ cut on the insert. Click **Do it**: the insert's own EQ moves in FL's mixer, and `undo` puts it back |
 | `make a dark drill beat in C# minor`, then `the hats are too busy` | Three new patterns, then a new version (v2) with fewer hats |
 | `set the tempo to 92`, then `undo` | FL's tempo changes and goes back. Use a project without tempo automation |
+| Close AutioEngineer while FL is playing, then open it again | Nothing freezes, and it connects by itself within a few seconds |
 | Turn your internet off and ask it anything | It still answers |
 
 
@@ -144,7 +145,7 @@ FL has no way for a script to place patterns on the playlist, so paint them in y
 
 ## 9. Talking to Autio (build 0.5)
 
-Install the Bridge again (Plugins tab), put it on your vocal insert, and restart FL. Wear headphones: through speakers, the mic hears the beat too.
+Put the Bridge on your vocal insert. It has to be Bridge 0.3.0; if the Mix tab says FL is running an older one, close FL, click **Reinstall** there, and open FL again. Wear headphones: through speakers, the mic hears the beat too.
 
 | Do | You should see |
 |---|---|
@@ -167,19 +168,20 @@ Put the AutioEngineer Bridge on your vocal insert, and a second one on the **Mas
 |---|---|
 | Play the hook and type `listen to my vocal` | "Listening. Let it play.", then about 8 seconds later how loud it is and what stands out, with fixes to approve |
 | Play the hook and type `listen to the mix` | The same for the whole song, with how far the vocal sits under it |
-| Type `take some highs off my vocal`, then `undo` | On FL 21 too: you hear the top come down, then come back. The Bridge does it, so FL's own EQ doesn't move |
+| Type `take some highs off my vocal`, then `undo` | You hear the top come down, then come back. The Bridge does it, so FL's own EQ doesn't move |
 | Stop FL and type `listen to the mix` | It asks you to press play |
 
 It only speaks up about clear problems, so "nothing stands out" on a rough mix is worth telling me about, with what you hear yourself.
 
 ## 11. Plugins, and seeing the screen (build 0.5)
 
-Install the FL script again from Settings and restart FL (script 0.4.0). Load a compressor, a reverb and your pitch correction on the vocal insert.
+Install the FL script again from Settings and restart FL (script 0.4.2). Load a compressor, a reverb and your pitch correction on the vocal insert.
 
 | Do | You should see |
 |---|---|
 | `what plugins are on my vocal` | The ones you loaded, by name |
 | `set the retune speed to 20` | The knob moves in the plugin's own window, and the answer shows the old and new number |
+| `set Pro-C's output to zero`, with your compressor's name in place of Pro-C | It goes to 0 dB, not all the way down |
 | `a little less reverb`, then `undo` | The mix knob goes down, then back |
 | `turn off the compressor` | In FL, that slot's mix knob goes to zero. `turn the compressor back on` brings it back |
 | `how do i use` and a plugin's name | What it does, how it's set now, and where to start |

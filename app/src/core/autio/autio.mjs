@@ -32,6 +32,9 @@ const LOWISH = /808|bass|\bsub\b|kick/i;
 const listText = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
+// "pro-q's" -> "pro-q", unless a track is really called that.
+const owner = (said, names) => (names.some((n) => n.toLowerCase() === said.toLowerCase()) ? said : said.replace(/(['’]s|(?<=s)['’])$/i, ''));
+
 export class Autio {
   constructor(model) {
     this.net = new Net(model);
@@ -45,7 +48,7 @@ export class Autio {
     const moves = [[]];
     for (const t of got.program) {
       if (t === ';') moves.push([]);
-      else moves[moves.length - 1].push(typeof t === 'string' ? t : { said: String(text).slice(t.start, t.end) });
+      else moves[moves.length - 1].push(typeof t === 'string' ? t : { said: owner(String(text).slice(t.start, t.end), trackNames) });
     }
     return { moves: moves.filter((m) => m.length), sure: got.sure };
   }
@@ -300,6 +303,9 @@ class Work {
       const n = after('TO');
       const unit = new RegExp(`${n.replace('.', '\\.')}\\s*(%|percent|khz|hz|k|ms|milliseconds?|seconds?|secs?|s|db|decibels?)(?![a-z])`, 'i').exec(this.text)?.[1] || '';
       this.add({ ...action, to: toNumber(n), unit });
+    } else if (args.includes('MIN') && /\b(to|at) (zero|0)\b/i.test(this.text) && !/\ball the way\b/i.test(this.text)) {
+      // Zero is a number: on an output knob it's 0 dB, not the bottom.
+      this.add({ ...action, to: 0, unit: '' });
     } else if (args.includes('MAX') || args.includes('MIN')) this.add({ ...action, at: args.includes('MAX') ? 'max' : 'min' });
     else this.add({ ...action, way: args.includes('DOWN') ? 'DOWN' : 'UP', size: ['SMALL', 'BIG'].find((s) => args.includes(s)) || 'MED' });
   }
@@ -496,6 +502,7 @@ class Work {
 
   onCANT(what) {
     if (what === 'HEAR' && this.bridged.size) { this.listen = this.whatToHear(); return; }
+    if (what === 'HEAR' && this.context.oldBridge) { this.say(this.context.oldBridge); return; }
     this.say(CANT[what] || CANT.PLUGIN);
   }
 

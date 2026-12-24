@@ -1,7 +1,7 @@
 {
   "name": "autioengineer",
   "productName": "AutioEngineer",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "AI recording engineer overlay for your DAW. Prototype: FL Studio.",
   "type": "module",
   "main": "main.mjs",

@@ -6,6 +6,7 @@
 //    runs right away; what Autio suggests waits for "Do it".
 //  * Autio can't start, stop or keep a take. Only the artist's own words or buttons can.
 
+import { oldBridge } from './versions.mjs';
 import { parseLyrics } from './lyrics.mjs';
 import { AGAIN } from './writer/request.mjs';
 import { cleanAction, describeAction, dbText, panText, widthText, EQ_BANDS } from './actions.mjs';
@@ -219,6 +220,7 @@ export class Engineer {
       channelRack: channels.map((c) => c.name),
       canEq: !(s.daw.api < EQ_API),
       bridges: tracks.filter((t) => this.bridgeOn(t)?.hears).map((t) => t.name),
+      oldBridge: (this.ears?.bridges() || []).filter((b) => !b.hears).map(oldBridge)[0] || '',
     };
   }
 
@@ -244,9 +246,10 @@ export class Engineer {
     const track = what === 'mix' ? master : tracks.find((t) => t.name === what);
     const bridge = track && this.bridgeOn(track);
     if (!bridge) throw new Error(`I can't hear ${what === 'mix' ? 'the whole song' : what} yet. Put the AutioEngineer Bridge on ${what === 'mix' ? 'the Master' : what} in FL, then ask me again.`);
+    if (!bridge.hears) throw new Error(oldBridge({ ...bridge, track: track.name }));
     const leadBridge = what === 'mix' && lead ? this.bridgeOn(lead) : null;
     this.say('ae', this.session.daw.playing ? 'Listening. Let it play.' : 'Listening. Press play on the part you want me to check.');
-    const { ok, error, heard } = await this.ears.listen({ ids: [bridge.id, leadBridge?.id].filter(Boolean) });
+    const { ok, error, heard } = await this.ears.listen({ ids: [bridge.id, leadBridge?.hears && leadBridge.id].filter(Boolean) });
     if (!ok) throw new Error(error);
     const m = heard[bridge.id];
     if (!m.heard) throw new Error(`I didn't hear anything on ${track.name}. Press play on a part where it's loud, then ask me again.`);
