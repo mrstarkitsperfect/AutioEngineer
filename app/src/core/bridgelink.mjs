@@ -15,6 +15,7 @@ export class BridgeLink {
     this.sockets = new Map(); // id -> socket
     this.pending = new Map(); // req -> { resolve, timer }
     this.listeners = new Set();
+    this.onSound = null; // ({ id, point, rate, channels, pcm: Float32Array })
     this.req = 0;
     this.server = null;
     this.error = null;
@@ -95,11 +96,17 @@ export class BridgeLink {
     if (!msg.id) return;
     const known = this.bridges.get(msg.id) || { id: msg.id, connectedAt: Date.now(), chain: [] };
     if (msg.t === 'hello') {
-      this.bridges.set(msg.id, { ...known, track: msg.track || '', host: msg.host || '', version: msg.version || '', latency: msg.latency || 0, sampleRate: msg.sampleRate || 0, chain: msg.chain || [] });
+      this.bridges.set(msg.id, { ...known, track: msg.track || '', host: msg.host || '', version: msg.version || '', latency: msg.latency || 0, sampleRate: msg.sampleRate || 0, hears: Boolean(msg.hears), eq: msg.eq || null, chain: msg.chain || [] });
       this.emit();
     } else if (msg.t === 'chain') {
       this.bridges.set(msg.id, { ...known, chain: msg.chain || [] });
       this.emit();
+    } else if (msg.t === 'sound') {
+      if (!this.onSound || typeof msg.pcm !== 'string') return;
+      const raw = Buffer.from(msg.pcm, 'base64');
+      const pcm = new Float32Array(raw.length >> 1);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = raw.readInt16LE(i * 2) / 32768;
+      this.onSound({ id: msg.id, point: msg.point, rate: msg.rate, channels: msg.channels || 1, pcm });
     } else if (msg.t === 'reply') {
       const p = this.pending.get(msg.req);
       if (p) {

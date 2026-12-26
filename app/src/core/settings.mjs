@@ -18,6 +18,7 @@ export const DEFAULTS = {
   windowPos: {}, // per DAW
   session: {},
   lyricsText: '',
+  voice: { on: false, deviceId: '', taught: null }, // taught: measurements of the artist's voice, never recordings
 };
 
 export class SettingsStore {

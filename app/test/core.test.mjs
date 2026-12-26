@@ -88,3 +88,12 @@ test('DAW detection reads install folders', () => {
   assert.equal(found.find((d) => d.id === 'cubase'), undefined);
   assert.equal(versionFromPath('fl', 'C:/Program Files/Image-Line/FL Studio 21'), '21');
 });
+
+test('the Bridge version the app expects is the one it ships', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { BRIDGE_VERSION } = await import('../src/core/versions.mjs');
+  const { SCRIPT_VERSION } = await import('../src/adapters/flstudio.mjs');
+  const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  assert.match(read('../../bridge/CMakeLists.txt'), new RegExp(`VERSION ${BRIDGE_VERSION.replaceAll('.', '\\.')} `));
+  assert.ok(read('../../fl-script/AutioEngineer/device_AutioEngineer.py').includes(`SCRIPT_VERSION = "${SCRIPT_VERSION}"`));
+});

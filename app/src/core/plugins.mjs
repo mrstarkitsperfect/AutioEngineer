@@ -12,6 +12,9 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { categorize } from './plugincontrol/kinds.mjs';
+
+export { categorize };
 
 export const STATUS = {
   'works-full': 'Works fully',
@@ -28,7 +31,9 @@ export function defaultRoots(platform = process.platform, home = os.homedir(), d
     return {
       plugins: [
         { dir: `${common}/VST3`, format: 'vst3' },
+        { dir: `${pf86}/Common Files/VST3`, format: 'vst3' },
         { dir: `${common}/CLAP`, format: 'clap' },
+        { dir: `${common}/VST2`, format: 'vst2' },
         { dir: `${pf}/VSTPlugins`, format: 'vst2' },
         { dir: `${pf}/Steinberg/VSTPlugins`, format: 'vst2' },
         { dir: `${pf}/Common Files/Steinberg/VST2`, format: 'vst2' },
@@ -59,32 +64,6 @@ export function defaultRoots(platform = process.platform, home = os.homedir(), d
 
 const BUNDLE_EXT = { '.vst3': 'vst3', '.clap': 'clap', '.component': 'au', '.vst': 'vst2', '.aaxplugin': 'aax', '.dll': 'vst2' };
 
-// ---- what kind of plugin is it? (a small knowledge base, matched by name) ----
-
-const KNOWN = [
-  [/cla-?76|1176|\bfet\b|76 compressor/i, 'Compressor (1176 style)'],
-  [/la-?2a|cla-?2a|opto/i, 'Compressor (LA-2A style)'],
-  [/ssl|bus comp|glue/i, 'Bus compressor (SSL style)'],
-  [/pultec|eqp|puigtec/i, 'EQ (Pultec style)'],
-  [/de-?ess|sibil/i, 'De-esser'],
-  [/auto-?tune|melodyne|waves tune|graillon|pitcher|newtone|\btune\b/i, 'Pitch correction'],
-  [/limiter|maximi[sz]er|\bl[123]\b|pro-l/i, 'Limiter'],
-  [/pro-q|\beq\b|equali[sz]er|parametric/i, 'EQ'],
-  [/comp|pro-c|dynamics/i, 'Compressor'],
-  [/reverb|verb|plate|hall|room|valhalla/i, 'Reverb'],
-  [/delay|echo|h-?delay/i, 'Delay'],
-  [/satur|tape|decapitator|distort|drive|tube/i, 'Saturation'],
-  [/gate|expander/i, 'Gate'],
-  [/denois|noise|rx |clarity|voice de/i, 'Cleanup'],
-  [/doubler|chorus|width|imager|stereo/i, 'Width / doubler'],
-  [/kontakt|serum|omnisphere|sylenth|vital|piano|synth|sampler/i, 'Instrument'],
-];
-
-export function categorize(name) {
-  for (const [re, cat] of KNOWN) if (re.test(name)) return cat;
-  return 'Unknown (will classify by sound later)';
-}
-
 export function normalizeName(name) {
   return String(name).toLowerCase().replace(/\.(vst3|clap|component|vst|dll|aaxplugin)$/i, '').replace(/\(.*?\)|x64|64[- ]?bit|_x64/gi, '').replace(/[^a-z0-9]/g, '');
 }
@@ -96,10 +75,10 @@ export function classify(p, { daw = 'fl', platform = process.platform } = {}) {
   if (p.format === 'au' && platform !== 'darwin') return { status: 'not-supported', reason: 'Audio Units only exist on macOS.' };
   if (p.missing) return { status: 'not-supported', reason: 'FL Studio lists it, but the plugin file is gone. Reinstall it or rescan in FL.' };
   if (p.problem) return { status: 'not-supported', reason: p.problem };
-  if (p.stock) return { status: 'works-basic', reason: 'FL Studio stock plugin. Works inside FL; the Bridge can only host VST3 plugins, so AutioEngineer can\'t set its controls directly.' };
+  if (p.stock) return { status: 'works-basic', reason: 'FL Studio stock plugin. Load it in FL and Autio can turn the knobs it shares. The Bridge hosts VST3 only.' };
   if (p.arch === 'x86') return { status: 'works-basic', reason: '32-bit plugin. FL runs it through its bridge, which can be less stable. A 64-bit version is better.' };
-  if (p.format === 'clap' && daw === 'fl') return { status: 'works-basic', reason: 'CLAP plugin. Newer FL Studio versions load CLAP, but the Bridge hosts VST3 only. Use its VST3 version for full control.' };
-  if (p.format === 'vst2') return { status: 'works-basic', reason: 'VST2 plugin. Works inside FL, but the Bridge hosts VST3 only. Use its VST3 version for full control.' };
+  if (p.format === 'clap' && daw === 'fl') return { status: 'works-basic', reason: 'CLAP plugin. Newer FL Studio versions load CLAP, and Autio can turn the knobs it shares there. The Bridge hosts VST3 only.' };
+  if (p.format === 'vst2') return { status: 'works-basic', reason: 'VST2 plugin. Load it in FL and Autio can turn the knobs it shares. The Bridge hosts VST3 only.' };
   const seen = p.seenByDaw ? 'FL Studio has this in its plugin list. ' : '';
   return { status: 'works-basic', reason: `${seen}Not tested yet. Click "Test plugins" to load it in a sandbox; if it passes, the Bridge can control it fully.` };
 }

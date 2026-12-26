@@ -4,7 +4,9 @@ import { Session, STYLES } from '../src/core/session.mjs';
 import { parseLyrics, serializeLyrics, tagSummary, nextLineIndex } from '../src/core/lyrics.mjs';
 import { FLStudioAdapter, SCRIPT_VERSION } from '../src/adapters/flstudio.mjs';
 import { SimulatorAdapter } from '../src/adapters/simulator.mjs';
-import { FL_SUPPORTED } from '../src/core/versions.mjs';
+import { BRIDGE_VERSION, FL_SUPPORTED } from '../src/core/versions.mjs';
+import { Engineer } from '../src/core/engineer.mjs';
+import { Voice } from './voice.mjs';
 import { capturePreset, upsertPreset, removePreset, findPreset, presetChanged, cleanName } from '../src/core/presets.mjs';
 
 if (!window.ae) {
@@ -41,6 +43,7 @@ const ICONS = {
   expand: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="2" width="10" height="12" rx="2"/></svg>',
   gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>',
   mic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/></svg>',
+  chat: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3.5h12v8H7.5L4.5 14v-2.5H2z"/></svg>',
   booth: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="3" width="13" height="8.5" rx="1.5"/><path d="M5.5 14h5"/></svg>',
 };
 const icon = (name) => h('span', { html: ICONS[name] });
@@ -103,12 +106,16 @@ const ui = {
   bridgeBusy: false,
   addPick: '',
   openChoice: null, // id of the dropdown that is open
+  chatDraft: '',
+  chatFocus: false, // put the cursor back in the Engineer box after a redraw
   confirmDelete: null, // preset name waiting for a second click on Delete
 };
 let settings;
 let appInfo;
 let session;
 let adapter;
+let engineer;
+let voice;
 let snap;
 
 const root = document.getElementById('root');
@@ -141,8 +148,24 @@ async function init() {
     ui.boothOpen = false;
     render(true);
   });
+  voice = new Voice({
+    ae,
+    getState: () => ({
+      playing: snap?.daw.playing,
+      recording: snap?.daw.recording || snap?.phase === 'recording' || snap?.phase === 'rolling',
+      tempo: snap?.daw.tempo,
+      waiting: engineer?.messages.at(-1)?.planState === 'waiting',
+    }),
+    tell: (text) => sendChat(text),
+    understood: async (text) => {
+      const a = await askAi({ text, context: await engineer.context() });
+      return a.sure >= 0.85 && !['UNK', 'GREET', 'THANKS', 'REC', null].includes(a.about);
+    },
+    onChange: () => render(true),
+  });
   if (settings.setupDone) {
     await startSession();
+    if (settings.voice.on) toggleVoice(true);
     ui.mode = 'collapsed';
   } else {
     // Pre-select installed DAWs so most people just confirm.
@@ -174,11 +197,34 @@ async function makeAdapter() {
   return new FLStudioAdapter({ midiAccess, ports: settings.midiPorts });
 }
 
+window.addEventListener('pagehide', () => adapter?.leave?.());
+
+let penNews = () => {}; // the lyric writer's percent or next line
+ae.onPen?.((news) => penNews(news));
+
 async function startSession() {
   if (adapter) adapter.stopAdapter?.();
   adapter = await makeAdapter();
   const saved = settings.session || {};
   session = new Session({ adapter, options: settings.options, saved: { ...saved, lines: parseLyrics(settings.lyricsText) } });
+  engineer = adapter ? new Engineer({
+    session,
+    adapter,
+    askAi,
+    ears: { bridges: () => ui.bridges, request: (id, order) => ae.bridgeRequest(id, order), listen: (order) => ae.earsListen(order) },
+    eyes: { look: () => ae.screenLook(), point: (box) => ae.screenPoint(box) },
+    pen: {
+      ready: () => ae.penReady(),
+      get: (told) => { penNews = told; return ae.penGet(); },
+      write: (order, told) => { penNews = told; return ae.penWrite(order); },
+      rhymes: (word) => ae.penRhymes(word),
+      stop: () => ae.penStop(),
+    },
+    fixer: { diagnose: (name) => ae.diagnosePlugin(name), broken: () => ae.brokenPlugins(), fix: (id) => ae.fixPlugin(id), unfix: (id) => ae.unfixPlugin(id) },
+    lyrics: { get: () => settings.lyricsText, set: setLyricsText },
+    setPreRoll: (bars) => setOption('preRollBars', bars),
+    onChange: () => render(true),
+  }) : null;
   if (adapter) {
     adapter.on('ports', (p) => {
       ui.ports = p;
@@ -198,6 +244,25 @@ async function startSession() {
     }
   });
   snap = session.snapshot();
+}
+
+async function askAi(request) {
+  const r = await ae.askAi(request);
+  if (!r.ok) throw new Error(r.error);
+  return r.answer;
+}
+
+async function toggleVoice(on) {
+  await save({ voice: { ...settings.voice, on } });
+  if (on && engineer) await voice.start(settings.voice);
+  else await voice.stop();
+  render(true);
+}
+
+function setLyricsText(text) {
+  save({ lyricsText: text });
+  settings.lyricsText = text;
+  session.setLines(parseLyrics(text));
 }
 
 function handleHotkey(action) {
@@ -233,18 +298,20 @@ function sendBooth() {
 // rendering: rebuild on structural changes, patch live numbers otherwise
 // ---------------------------------------------------------------------------
 let lastKey = '';
+let rebuilding = false;
+let chatSeen = null;
 function structureKey() {
   if (!snap) return `${ui.mode}`;
   const { daw, ...rest } = snap;
   const dawKey = { ...daw, pos: undefined, bar: undefined };
-  const { scan, presetNaming, ...uiRest } = ui;
+  const { scan, presetNaming, chatDraft, ...uiRest } = ui;
   uiRest.naming = presetNaming !== null;
   // The message counters tick every second; they are patched in place (patchLive), so only
   // whether each side has been heard at all changes the layout. Rebuilding every second
   // swallowed clicks and reset open lists.
   const st = adapter?.stats;
   const link = st ? [{ ...st, sent: !!st.sent, received: !!st.received, flHeard: !!st.flHeard, lastAt: undefined, lastType: undefined }, adapter.listPorts?.()] : null;
-  return JSON.stringify([link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
+  return JSON.stringify([voice && [voice.on, voice.status, voice.from, voice.error, voice.micError, voice.lesson], engineer?.snapshot(), link, uiRest, scan?.scannedAt, settings?.disabledPlugins, settings?.presets, settings?.activePreset, rest.phase, rest.style, rest.takes, rest.lines, rest.selectedLine, rest.takeStartBar, rest.punch, rest.message, rest.autoAt, rest.doubleNext, rest.options, dawKey, rest.reviewTakeId]);
 }
 
 function render(force = false) {
@@ -262,11 +329,25 @@ function render(force = false) {
   lastKey = key;
   // A rebuild makes fresh elements, so carry over where each list was scrolled to.
   const scrolls = new Map([...root.querySelectorAll('[data-scroll]')].map((el) => [el.dataset.scroll, el.scrollTop]));
+  rebuilding = true; // removing the focused box also blurs it; that isn't the artist leaving
   root.replaceChildren(view());
+  rebuilding = false;
   for (const el of root.querySelectorAll('.choice-list')) placeChoiceList(el);
   for (const el of root.querySelectorAll('[data-scroll]')) {
     if (scrolls.has(el.dataset.scroll)) el.scrollTop = scrolls.get(el.dataset.scroll);
     else if (el.classList.contains('choice-list')) el.querySelector('.choice-item.on')?.scrollIntoView({ block: 'nearest' });
+  }
+  // A new message scrolls the chat to the end; other redraws leave it where it was.
+  const chat = root.querySelector('.chat');
+  const newest = engineer?.messages.at(-1)?.id;
+  if (chat && (newest !== chatSeen || engineer.busy)) {
+    chat.scrollTop = chat.scrollHeight;
+    chatSeen = newest;
+  }
+  const box = root.querySelector('.chat-input');
+  if (box && ui.chatFocus) {
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
   }
   patchLive();
 }
@@ -359,7 +440,7 @@ function miniView() {
     h('div', { class: 'status drag', onMousedown: draggable() },
       h('b', {}, s?.status.title || 'AutioEngineer'),
       h('span', {}, `${STYLES[s?.style || 'one-take'].name} · ${takes} take${takes === 1 ? '' : 's'} · `, h('span', { 'data-live': 'bar' }))),
-    h('button', { class: 'icon-btn', title: 'Voice commands are coming in a later build', disabled: true }, icon('mic')),
+    h('button', { class: 'icon-btn', title: 'Tell the engineer what you want', onClick: openEngineer }, icon('chat')),
     goButton('go-mini'),
     h('button', { class: 'icon-btn', title: 'Open panel', onClick: () => setMode('panel') }, icon('expand')));
 }
@@ -376,7 +457,7 @@ function goButton(extra = '') {
 // panel
 // ---------------------------------------------------------------------------
 const TABS = [
-  ['session', 'Session'], ['takes', 'Takes'], ['lyrics', 'Lyrics'], ['plugins', 'Plugins'], ['mix', 'Mix'], ['master', 'Master'],
+  ['session', 'Session'], ['engineer', 'Engineer'], ['takes', 'Takes'], ['lyrics', 'Lyrics'], ['plugins', 'Plugins'], ['mix', 'Mix'], ['master', 'Master'],
 ];
 
 function panelView() {
@@ -406,6 +487,7 @@ function tabView(tab) {
   if (!session) return h('div', { class: 'muted' }, 'Starting…');
   switch (tab) {
     case 'session': return sessionTab();
+    case 'engineer': return engineerTab();
     case 'takes': return takesTab();
     case 'lyrics': return lyricsTab();
     case 'plugins': return pluginsTab();
@@ -473,6 +555,7 @@ function mixTab() {
   }
 
   const chain = b.chain || [];
+  const outdated = ui.bridges.some((x) => x.version !== BRIDGE_VERSION);
   const latency = chain.filter((s) => !s.bypass).reduce((n, s) => n + (s.latency || 0), 0);
   out.push(h('div', { class: 'card' },
     h('div', { class: 'row' },
@@ -482,6 +565,10 @@ function mixTab() {
         ? choice('bridge', b.id, ui.bridges.map((x) => ({ value: x.id, label: x.track || 'Unnamed insert' })), (v) => { ui.bridgeSel = v; }, { cls: 'small' })
         : h('span', { class: 'pill st-works-full' }, b.track || 'Bridge connected')),
     h('div', { class: 'small muted', style: 'margin-top:4px' }, `${chain.length} plugin${chain.length === 1 ? '' : 's'}${latency ? ` · ${latency} samples latency` : ''}${b.sampleRate ? ` · ${Math.round(b.sampleRate / 100) / 10} kHz` : ''}`),
+    outdated ? h('div', { class: 'small', style: 'margin-top:8px' },
+      h('span', { style: 'color:var(--warn)' }, `FL is running an older Bridge${b.version ? ` (${b.version})` : ''}, so Autio can't hear through it. Close FL Studio, reinstall it here, then open FL again. `),
+      h('button', { class: 'btn sm', disabled: ui.bridgeBusy, onClick: runInstallBridge }, 'Reinstall'),
+      ui.installBridgeMsg ? h('div', { style: 'margin-top:6px;color:var(--warn);user-select:text' }, ui.installBridgeMsg) : null) : null,
     chain.length ? h('div', { class: 'list', style: 'margin-top:8px' }, chain.map((slot, i) => h('div', { class: `item ${slot.bypass ? 'off' : ''}`, style: 'flex-wrap:wrap' },
       h('div', { class: 'main' },
         h('div', { class: 'name' }, `${i + 1}. ${slot.name}`),
@@ -722,6 +809,121 @@ function portChecks() {
       h('div', {}, `Inputs: ${seen.inputs.join(', ') || 'none'}`)) : null);
 }
 
+// ---- Engineer tab: say what you want, see the plan, undo any move -------------
+function openEngineer() {
+  ui.tab = 'engineer';
+  ui.chatFocus = true;
+  setMode('panel');
+}
+
+async function sendChat(text) {
+  if (!text.trim() || (engineer.busy && !/^\s*(stop|cut)\s*$/i.test(text))) return;
+  ui.chatDraft = '';
+  ui.tab = 'engineer';
+  await engineer.tell(text);
+}
+
+function engineerTab() {
+  if (!engineer) return h('div', { class: 'card muted' }, 'The Engineer works with FL Studio for now. Pick FL Studio in Settings.');
+  const e = engineer.snapshot();
+  const input = h('textarea', { class: 'chat-input', rows: '2', maxlength: '2000', placeholder: 'Tell me what you want…', value: ui.chatDraft,
+    onInput: (ev) => { ui.chatDraft = ev.target.value; },
+    onFocus: () => { ui.chatFocus = true; },
+    onBlur: () => { if (!rebuilding) ui.chatFocus = false; },
+    onKeydown: (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        sendChat(ui.chatDraft);
+      }
+    } });
+  const undoable = e.log.filter((l) => l.state === 'done').length;
+  return [
+    e.messages.length
+      ? h('div', { class: 'chat', 'data-scroll': 'chat' }, e.messages.map((m) => h('div', { class: `msg ${m.from} ${m.bad ? 'bad' : ''}` },
+        h('div', {}, m.text),
+        m.plan ? h('div', { class: 'plan' },
+          h('ol', {}, m.plan.map((p) => h('li', {}, p.text, p.lines.length ? h('div', { class: 'plan-lines' }, p.lines.map((l) => h('div', {}, l))) : null))),
+          m.planState === 'waiting' ? h('div', { class: 'row' },
+            h('button', { class: 'btn sm primary', disabled: e.busy, onClick: () => engineer.approve(m.id) }, 'Do it'),
+            h('button', { class: 'btn sm ghost', disabled: e.busy, onClick: () => engineer.dismiss(m.id) }, 'No thanks'))
+            : h('div', { class: 'small muted' }, m.planState === 'done' ? 'Approved' : 'Skipped')) : null)),
+      e.busy ? h('div', { class: 'msg ae muted' }, 'Working on it…') : null)
+      : h('div', { class: 'card' },
+        h('h3', {}, 'Your engineer'),
+        h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Say it in your own words. Clear asks happen right away, and suggestions wait for your yes. Every move can be undone.'),
+        h('div', { class: 'row wrap' }, ['My vocal feels buried', 'Turn the beat way down', 'Make a dark trap beat in F minor', 'Check my mix', 'Punch me in at bar 9 for 2 bars'].map((x) => h('button', { class: 'btn sm', onClick: () => sendChat(x) }, x)))),
+    voiceBar(),
+    h('div', { class: 'chat-box' }, input,
+      h('button', { class: 'btn primary', disabled: e.busy, onClick: () => sendChat(ui.chatDraft) }, 'Send')),
+    engineer.lastPattern ? h('button', { class: 'btn sm', disabled: e.busy, onClick: () => sendChat('play the pattern') }, 'Play the pattern') : null,
+    e.log.length ? h('details', { class: 'card', open: ui.logOpen, onToggle: (ev) => { ui.logOpen = ev.target.open; } },
+      h('summary', { class: 'small' }, `What I changed (${undoable})`),
+      h('div', { class: 'list', style: 'margin-top:8px' }, [...e.log].reverse().map((l) => h('div', { class: `item ${l.state === 'undone' ? 'off' : ''}` },
+        h('div', { class: 'main small' }, l.text),
+        l.state === 'undone' ? h('span', { class: 'small muted' }, 'Undone')
+          : h('button', { class: 'btn sm', disabled: e.busy, onClick: () => engineer.undoFromLog(l.id) }, 'Undo'))))) : null,
+  ];
+}
+
+// The microphone switch and what Autio thinks is going on.
+function voiceBar() {
+  return h('div', { class: 'voice-bar' },
+    h('button', { class: `btn sm ${voice.on ? 'primary' : ''}`, onClick: () => toggleVoice(!voice.on) }, icon('mic'), voice.on ? 'Listening is on' : 'Talk to Autio'),
+    voice.on ? h('span', { class: 'small', 'data-voice': voice.status }, voice.status) : null,
+    voice.error || (voice.on && voice.micError && voice.from !== 'fl') ? h('div', { class: 'small', style: 'color:var(--warn);flex-basis:100%' }, voice.error || voice.micError) : null,
+    voice.on && !engineer.messages.length ? h('div', { class: 'small muted', style: 'flex-basis:100%' }, 'Start with the name: "Autio, turn my vocal up." It stays out of the way while you rap, sing or talk to someone else.') : null);
+}
+
+const LESSONS = [['talking', 'Talk', 'Talk like you would to a friend.'], ['rapping', 'Rap', 'Play the beat and rap a verse.'], ['singing', 'Sing', 'Play the beat and sing a hook.']];
+
+function voiceCard() {
+  const taught = settings.voice.taught || {};
+  const l = voice.lesson;
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Talking to Autio'),
+    h('div', { class: 'small muted' }, 'Say "Autio" first, or "engineer". It listens on the mic you record with. The sound stays on this computer and is never saved.'),
+    h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'small' }, 'Listen'), h('div', { class: 'spacer' }),
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: voice.on, onChange: (e) => toggleVoice(e.target.checked) }), h('span'))),
+    voice.on ? h('div', { class: 'small muted', style: 'margin-top:4px' }, voice.from === 'fl' ? 'Hearing you through FL Studio (the Bridge on your vocal insert).' : voice.from === 'windows' ? 'Hearing you through the Windows microphone.' : 'No sound from a microphone yet.') : null,
+    voice.on && voice.mics?.length ? h('div', { class: 'kv', style: 'margin-top:8px' }, h('label', {}, 'Windows mic'), choice('voiceMic', settings.voice.deviceId || 'default', voice.mics, async (v) => {
+      await save({ voice: { ...settings.voice, deviceId: v === 'default' ? '' : v } });
+      await voice.stop();
+      await voice.start(settings.voice);
+      render(true);
+    })) : null,
+    voice.on ? h('div', { style: 'margin-top:10px' },
+      h('div', { class: 'small' }, 'Teach it your voice, 12 seconds each, so it knows your rapping from your talking:'),
+      h('div', { class: 'row wrap', style: 'margin-top:6px' }, LESSONS.map(([kind, label]) => h('button', { class: 'btn sm', disabled: Boolean(l), onClick: () => teach(kind) }, taught[kind]?.length ? `${label} (done)` : label)),
+        settings.voice.taught ? h('button', { class: 'btn sm ghost', disabled: Boolean(l), onClick: () => saveTaught(null) }, 'Forget my voice') : null),
+      l ? h('div', { class: 'small', style: 'margin-top:6px' }, `${LESSONS.find(([k]) => k === l.kind)[2]} ${l.left}`) : null,
+      ui.lessonMsg ? h('div', { class: 'small muted', style: 'margin-top:6px' }, ui.lessonMsg) : null) : null);
+}
+
+async function saveTaught(taught) {
+  await save({ voice: { ...settings.voice, taught } });
+  ae.voiceTaught(taught);
+  render(true);
+}
+
+async function teach(kind) {
+  ui.lessonMsg = '';
+  const rows = await voice.teach(kind);
+  if (!rows) return;
+  if (rows.length < 3) ui.lessonMsg = 'I didn\'t hear enough that time. Try again, and keep going until it reaches 0.';
+  else {
+    ui.lessonMsg = 'Got it.';
+    await saveTaught({ ...settings.voice.taught, [kind]: rows });
+  }
+  render(true);
+}
+
+function aiCard() {
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Autio'),
+    h('div', { class: 'row' }, h('span', { class: 'pill ok' }, 'On'), h('span', { class: 'small muted' }, 'AutioEngineer\'s own AI. Free to use, works offline.')),
+    h('div', { class: 'small faint', style: 'margin-top:8px' }, 'It runs on this computer. What you type, your lyrics and your project never leave it.'));
+}
+
 // ---- Takes tab --------------------------------------------------------------
 function takesTab() {
   const s = snap;
@@ -894,6 +1096,8 @@ function settingsTab() {
         settings.dawIds.map((id) => h('button', { class: `btn sm ${id === settings.activeDaw ? 'primary' : ''}`, onClick: async () => { await save({ activeDaw: id }); await startSession(); render(true); } }, DAWS.find((d) => d.id === id)?.name || id))) : null,
       h('div', { class: 'small muted', style: 'margin-top:8px' }, `Supported FL Studio versions: ${FL_SUPPORTED.map((v) => v.label.replace('FL Studio ', '')).reverse().join(', ')}.`)),
     settings.activeDaw === 'fl' && !settings.simulator ? h('div', { class: 'card' }, h('h3', {}, 'FL Studio connection'), portChecks(), flSetupSteps(true)) : null,
+    aiCard(),
+    engineer ? voiceCard() : null,
     h('div', { class: 'card' },
       h('h3', {}, 'Recording'),
       h('div', { class: 'kv' },

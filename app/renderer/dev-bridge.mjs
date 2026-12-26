@@ -1,6 +1,9 @@
 // Stand-in for the Electron preload bridge, so the overlay can be opened in a
 // plain browser for design work and automated screenshots. Not used in the app.
 import { STARTER_PRESETS } from '../src/core/presets.mjs';
+import { Autio } from '../src/core/autio/autio.mjs';
+
+let devAutio = null;
 
 const KEY = 'ae-dev-settings';
 const listeners = {};
@@ -23,7 +26,7 @@ export function installDevBridge() {
     setupDone: false, dawIds: [], activeDaw: null, simulator: true,
     midiPorts: { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' },
     options: { beatsPerBar: 4, preRollBars: 1, punchMethod: 'dropin', autoContinueSec: 0, defaultLineBars: 2 },
-    booth: { secondsPerLine: 4, fontScale: 1 }, disabledPlugins: [], windowPos: {}, session: {}, lyricsText: '',
+    booth: { secondsPerLine: 4, fontScale: 1 }, disabledPlugins: [], windowPos: {}, session: {}, lyricsText: '', voice: { on: false, deviceId: '', taught: null },
     presets: STARTER_PRESETS, activePreset: null,
   };
   settings = { ...defaults, ...settings };
@@ -96,7 +99,14 @@ export function installDevBridge() {
       return { ok: true };
     },
     installBridge: async () => ({ ok: true, folder: 'C:/Program Files/Common Files/VST3', system: true }),
+    // No speech model in the browser: tests send what was heard with __fireDev('voice:event', ...).
+    voiceStart: async () => ({ ok: true }), voiceStop: async () => {}, voiceLesson: async (o) => (o.on ? null : { kind: o.kind, rows: [[1], [1], [1]] }),
+    voiceTaught: () => {}, voiceSound: () => {}, voiceState: () => {}, onVoice: on('voice:event'),
     onTestProgress: on('plugins:testProgress'), onBridges: on('bridge:list'),
+    askAi: async (request) => {
+      devAutio ||= new Autio(new Uint8Array(await (await fetch('../src/core/autio/autio.bin')).arrayBuffer()));
+      return { ok: true, answer: devAutio.ask(request) };
+    },
     installFlScript: async () => ({ ok: true, paths: ['C:/Users/Artist/OneDrive/Documents/Image-Line/FL Studio/Settings/Hardware/AutioEngineer'] }),
     pickFlUserData: async () => ({ ok: false, canceled: true }),
     openFlScriptFolder: async () => {},

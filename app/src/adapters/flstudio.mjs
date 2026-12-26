@@ -4,11 +4,25 @@
 import { Emitter } from './emitter.mjs';
 import { toSysex, fromSysex, parseState } from '../core/protocol.mjs';
 import { flSupport } from '../core/versions.mjs';
+import { Requests } from './requests.mjs';
 
 // The FL script version this app expects (fl-script/AutioEngineer/device_AutioEngineer.py).
-export const SCRIPT_VERSION = '0.1.2';
+export const SCRIPT_VERSION = '0.4.2';
+
+const MIXER_SINCE = [0, 2, 0]; // first script version that takes mixer and pattern orders
+
+const CABLE_SILENT = 2500; // the script speaks every second, so past this it has left that cable
 
 export const DEFAULT_PORTS = { toFl: 'AutioEngineer to FL', fromFl: 'AutioEngineer from FL' };
+
+const FROM_SCRIPT = new Set(['state', 'done', 'bye', 'error', 'tracks', 'channels', 'plugins', 'did']);
+
+// The script's messages, told apart from our own (is_echo in the FL script does the reverse).
+function fromScript({ type, fields }) {
+  if (type === 'hello') return Object.keys(fields).length > 0;
+  if (type === 'pos') return !('ticks' in fields);
+  return FROM_SCRIPT.has(type);
+}
 
 export class FLStudioAdapter extends Emitter {
   constructor({ midiAccess, ports = DEFAULT_PORTS, timers = globalThis, now = () => Date.now() } = {}) {
@@ -19,13 +33,15 @@ export class FLStudioAdapter extends Emitter {
     this.now = now;
     this.output = null;
     this.input = null;
+    this.cables = new Map(); // cable -> { port, onMessage }: FL may answer on either one
+    this.cable = ''; // the one FL is answering on
     this.connected = false;
     this.lastHeard = 0;
     this.state = {};
     this.info = null;
     // For the connection check in the app: who hears whom.
     this.stats = { sent: 0, received: 0, flHeard: 0, lastType: '', lastAt: 0 };
-    this.onMessage = (e) => this.receive(e.data);
+    this.requests = new Requests({ send: (type, fields) => this.send(type, fields), timers });
   }
 
   capabilities() {
@@ -38,6 +54,27 @@ export class FLStudioAdapter extends Emitter {
       createTracks: false, // FL scripting can't create tracks; the artist arms an insert
       loadPlugins: false, // comes with the Bridge plugin
     };
+  }
+
+  // Why mixer and pattern orders can't work right now, or '' when they can.
+  ordersBlocked() {
+    if (!this.connected) return 'FL Studio is not connected yet.';
+    const have = String(this.info?.script || '0').split('.').map(Number);
+    const i = MIXER_SINCE.findIndex((v, n) => (have[n] || 0) !== v);
+    if (i >= 0 && (have[i] || 0) < MIXER_SINCE[i]) return 'FL is running an older AutioEngineer script. Open Settings, click "Install it for me", then restart FL Studio.';
+    return '';
+  }
+
+  // Mixer and pattern orders: resolves with FL's answer, rejects with a plain reason.
+  order(type, fields) {
+    const blocked = this.ordersBlocked();
+    return blocked ? Promise.reject(new Error(blocked)) : this.requests.order(type, fields);
+  }
+
+  // 'tracks' (mixer) or 'channels' (Channel Rack)
+  list(name) {
+    const blocked = this.ordersBlocked();
+    return blocked ? Promise.reject(new Error(blocked)) : this.requests.list(name);
   }
 
   // Which ports exist right now (for the setup screen and diagnostics).
@@ -77,18 +114,37 @@ export class FLStudioAdapter extends Emitter {
   }
 
   stopAdapter() {
+    this.requests.failAll('The connection to FL Studio was closed.');
     if (this.helloTimer) this.timers.clearInterval(this.helloTimer);
-    if (this.input) this.input.removeEventListener?.('midimessage', this.onMessage);
+    for (const cable of this.cables.keys()) this.listenOn(cable, null);
+  }
+
+  // The app is closing: ask the script to stop talking. Windows can hang when a MIDI input
+  // closes while messages are still arriving.
+  leave() {
+    this.send('leave');
+  }
+
+  // The port itself is never closed here, for the same reason.
+  listenOn(cable, port) {
+    const had = this.cables.get(cable);
+    if ((had?.port || null) === port) return;
+    had?.port.removeEventListener?.('midimessage', had.onMessage);
+    this.cables.delete(cable);
+    if (!port) return;
+    const onMessage = (e) => this.receive(e.data, cable);
+    this.cables.set(cable, { port, onMessage });
+    port.addEventListener('midimessage', onMessage);
   }
 
   bindPorts() {
     const out = this.findPort(this.midi?.outputs, this.ports.toFl);
     const inp = this.findPort(this.midi?.inputs, this.ports.fromFl);
-    if (inp !== this.input) {
-      if (this.input) this.input.removeEventListener?.('midimessage', this.onMessage);
-      this.input = inp;
-      if (inp) inp.addEventListener('midimessage', this.onMessage);
-    }
+    this.input = inp;
+    // FL 2026 puts the output "AutioEngineer to FL" on the script's port at every start, and the
+    // script then answers on that cable instead of the other one. So listen to both.
+    this.listenOn('from', inp);
+    this.listenOn('to', this.findPort(this.midi?.inputs, this.ports.toFl));
     this.output = out;
     this.emit('ports', { toFl: Boolean(out), fromFl: Boolean(inp) });
   }
@@ -124,9 +180,12 @@ export class FLStudioAdapter extends Emitter {
     return true;
   }
 
-  receive(data) {
+  receive(data, cable = 'from') {
     const msg = fromSysex(data);
-    if (!msg) return;
+    if (!msg || !fromScript(msg)) return; // what we send comes back on the "to FL" cable
+    // If FL talks on both cables, hear everything once.
+    if (cable !== this.cable && this.cable && this.now() - this.lastHeard < CABLE_SILENT) return;
+    this.cable = cable;
     this.lastHeard = this.now();
     const { type, fields } = msg;
     this.stats.received += 1;
@@ -162,6 +221,8 @@ export class FLStudioAdapter extends Emitter {
       this.emit('state', this.state);
     } else if (type === 'done') {
       this.emit('done', fields);
+    } else if (this.requests.receive(type, fields)) {
+      // answered whoever asked
     } else if (type === 'error') {
       this.emit('error', fields);
     } else if (type === 'bye') {

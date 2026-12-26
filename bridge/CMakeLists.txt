@@ -3,7 +3,7 @@
 #   AutioEngineer Bridge  - VST3 effect that hosts a plugin chain on a DAW insert and
 #                           takes orders from the AutioEngineer app over localhost
 cmake_minimum_required(VERSION 3.22)
-project(AutioEngineerNative VERSION 0.2.0 LANGUAGES C CXX)
+project(AutioEngineerNative VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

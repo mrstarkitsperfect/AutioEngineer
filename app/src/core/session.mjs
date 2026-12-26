@@ -325,7 +325,9 @@ export class Session {
       const take = this.takes.find((t) => t.id === takeId);
       this.reviewTakeId = null;
       // After keeping a punched line, move to the next line, but don't start it.
-      if (advance && take && take.style === 'punch-in' && take.line !== null && take.line !== undefined) {
+      // If the artist already set up something else, leave that alone.
+      const same = take && this.style === 'punch-in' && this.punch.inBar === take.inBar && this.punch.outBar === take.outBar;
+      if (advance && same && take.style === 'punch-in' && take.line !== null && take.line !== undefined) {
         const next = nextLineIndex(this.lines, take.line);
         if (next >= 0 && this.lines[next].bar) this.selectLine(next);
       }

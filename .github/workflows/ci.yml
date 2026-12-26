@@ -81,6 +81,15 @@ jobs:
         run: |
           npm ci
           npx electron-builder --win portable --publish never
+      # Starts the packed app and loads every model in it: understanding, speech, reading, lyrics.
+      - name: Self-test the packed app
+        working-directory: app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist/win-unpacked/AutioEngineer.exe" -ArgumentList "--smoke-test" -RedirectStandardOutput smoke.log -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Get-Content smoke.log; throw "The app didn't finish its self-test" }
+          Get-Content smoke.log
+          if (-not (Select-String -Path smoke.log -Pattern "SMOKE OK" -Quiet)) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: AutioEngineer-windows
